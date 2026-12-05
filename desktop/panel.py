@@ -1,11 +1,10 @@
-"""Native Windows controls. Owner operations are available in this process only."""
+"""Native desktop controls. Owner operations are available in this process only."""
 
 import argparse
 import base64
 from io import BytesIO
 import logging
 from logging.handlers import RotatingFileHandler
-import msvcrt
 import os
 from pathlib import Path
 import sqlite3
@@ -20,6 +19,7 @@ import segno
 
 from server.accounts import Accounts, usage
 from server.account_backup import export_accounts, restore_accounts
+from server.account_keys import default_data_dir
 from server.database import database
 from server.network import LOCAL, private_interfaces
 from server.releases import Releases
@@ -44,7 +44,7 @@ class Panel:
         self.notice = tk.StringVar()
         self.qr = None
         self.registration_window = None
-        root.title("LernBetter · Panel Windows")
+        root.title("LernBetter · Panel serwera")
         frame = ttk.Frame(root, padding=16)
         frame.grid(sticky="nsew")
         frame.columnconfigure(0, weight=1)
@@ -341,42 +341,50 @@ class Panel:
         self.root.destroy()
 
 
+def lock_panel(file):
+    if os.name == "nt":
+        import msvcrt
+        file.seek(0)
+        msvcrt.locking(file.fileno(), msvcrt.LK_NBLCK, 1)
+    else:
+        import fcntl
+        fcntl.flock(file.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--data-dir", type=Path, default=Path(os.environ["LOCALAPPDATA"]) / "LernBetter")
+    parser.add_argument("--data-dir", type=Path, default=default_data_dir())
     parser.add_argument("--install-dir", type=Path)
     options = parser.parse_args()
+    if options.install_dir and os.name != "nt":
+        parser.error("--install-dir jest dostępne tylko dla paczki Windows.")
     options.data_dir = options.data_dir.resolve()
-    options.data_dir.mkdir(parents=True, exist_ok=True)
+    options.data_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
     root = tk.Tk()
     with (options.data_dir / "panel.lock").open("a+b") as lock:
         try:
-            msvcrt.locking(lock.fileno(), msvcrt.LK_NBLCK, 1)
+            lock_panel(lock)
         except OSError:
             messagebox.showerror("LernBetter", "Panel dla tego katalogu jest już uruchomiony.")
             root.destroy()
             return
         try:
-            try:
-                handler = RotatingFileHandler(options.data_dir / "errors.log", maxBytes=1024**2,
-                                              backupCount=2, encoding="utf-8")
-                handler.setLevel(logging.ERROR)
-                handler.setFormatter(logging.Formatter("%(asctime)s %(name)s %(message)s"))
-                logging.getLogger().addHandler(handler)
-                if options.install_dir:
-                    releases = Releases(options.install_dir)
-                    application, _ = releases.paths(releases.current())
-                    if application != Path(__file__).resolve().parents[1]:
-                        raise RuntimeError("Wydanie zostało przełączone. Uruchom LernBetter ponownie.")
-                Panel(root, Accounts(options.data_dir))
-            except (OSError, sqlite3.Error, ValueError, RuntimeError) as error:
-                messagebox.showerror("Nie można uruchomić LernBetter", str(error))
-                root.destroy()
-                return
-            root.mainloop()
-        finally:
-            lock.seek(0)
-            msvcrt.locking(lock.fileno(), msvcrt.LK_UNLCK, 1)
+            handler = RotatingFileHandler(options.data_dir / "errors.log", maxBytes=1024**2,
+                                          backupCount=2, encoding="utf-8")
+            handler.setLevel(logging.ERROR)
+            handler.setFormatter(logging.Formatter("%(asctime)s %(name)s %(message)s"))
+            logging.getLogger().addHandler(handler)
+            if options.install_dir:
+                releases = Releases(options.install_dir)
+                application, _ = releases.paths(releases.current())
+                if application != Path(__file__).resolve().parents[1]:
+                    raise RuntimeError("Wydanie zostało przełączone. Uruchom LernBetter ponownie.")
+            Panel(root, Accounts(options.data_dir))
+        except (OSError, sqlite3.Error, ValueError, RuntimeError) as error:
+            messagebox.showerror("Nie można uruchomić LernBetter", str(error))
+            root.destroy()
+            return
+        root.mainloop()
 
 
 if __name__ == "__main__":

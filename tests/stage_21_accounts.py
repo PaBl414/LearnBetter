@@ -1,4 +1,4 @@
-"""Windows integration check for HTTP accounts and encrypted storage."""
+"""Integration check for HTTP accounts and encrypted storage."""
 
 from dataclasses import replace
 from http.client import HTTPConnection

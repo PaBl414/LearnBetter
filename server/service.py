@@ -29,7 +29,8 @@ class Service:
         self.thread = None
         self.failure = None
         try:
-            self.socket.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
+            option = getattr(socket, "SO_EXCLUSIVEADDRUSE", socket.SO_REUSEADDR)
+            self.socket.setsockopt(socket.SOL_SOCKET, option, 1)
             self.socket.bind((str(listener.address), listener.port))
             self.socket.listen(128)
             config = uvicorn.Config(

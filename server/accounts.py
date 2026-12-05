@@ -3,7 +3,6 @@
 from contextlib import closing
 from hashlib import sha256
 import hmac
-import os
 from pathlib import Path
 import secrets
 import shutil
@@ -14,11 +13,11 @@ from uuid import uuid4
 
 from cryptography.hazmat.primitives.kdf.scrypt import Scrypt
 
+from server.account_keys import installation_key
 from server.database import (
     QuotaExceeded, cipher_driver, connect, database, forget_private_database, register_private_database,
 )
 from server.library import DATABASE_FILE, Library
-from server.windows_keys import dpapi
 from server.registration_risk import RegistrationRisk
 
 
@@ -53,22 +52,6 @@ def usage(db):
             UNION SELECT digest FROM source UNION SELECT digest FROM live_media
         )
     """).fetchone()[0]
-
-
-def installation_key_path(root):
-    location = Path(os.environ["LOCALAPPDATA"]) / "LernBetter" / "PrivateKeys"
-    location.mkdir(parents=True, exist_ok=True)
-    return location / (sha256(os.path.normcase(str(root.resolve())).encode()).hexdigest() + ".dpapi")
-
-
-def installation_key(root):
-    path = installation_key_path(root)
-    if not path.exists():
-        if (root / "accounts.sqlite3").exists():
-            raise RuntimeError("Brakuje klucza DPAPI do istniejącej bazy kont.")
-        with path.open("xb") as file:
-            file.write(dpapi(secrets.token_bytes(32), protect=True))
-    return dpapi(path.read_bytes(), protect=False)
 
 
 class Accounts:

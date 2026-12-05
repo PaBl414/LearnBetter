@@ -1,5 +1,6 @@
 # Local environments and generated builds
 .venv/
+.venv-linux/
 __pycache__/
 *.py[cod]
 .pytest_cache/

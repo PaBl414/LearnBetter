@@ -1,1 +1,1 @@
-"""LernBetter Windows control panel."""
+"""LernBetter desktop control panel."""

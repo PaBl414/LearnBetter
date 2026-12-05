@@ -1,4 +1,4 @@
-name: Windows checks
+name: Windows and Linux checks
 
 on: [push, pull_request]
 
@@ -36,3 +36,28 @@ jobs:
           python -m unittest discover -s tests -p stage_13_games.py -v
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           python -m unittest discover -s tests -p 'stage_2[12]*.py' -v
+
+  linux-source-build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - name: Install system packages
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y python3-venv python3-tk iproute2
+      - name: Set up LernBetter
+        run: PYTHON=/usr/bin/python3 bash packaging/setup.sh
+      - name: Test games, accounts and Linux storage
+        run: |
+          .venv-linux/bin/python -m unittest discover -s tests -p stage_13_games.py -v
+          .venv-linux/bin/python -m unittest discover -s tests -p 'stage_2[12]*.py' -v
+          .venv-linux/bin/python -m unittest discover -s tests -p test_linux_setup.py -v
+          bash -n packaging/start.sh

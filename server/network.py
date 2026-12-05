@@ -2,7 +2,11 @@
 
 from dataclasses import dataclass
 from ipaddress import IPv4Address, IPv4Network, IPv6Address, IPv6Network, ip_address, ip_network
+import json
+import re
 import socket
+import subprocess
+import sys
 
 import psutil
 
@@ -63,15 +67,17 @@ def private_interfaces():
 
 
 def neighbor_mac(address):
-    """Read Windows' ARP or NDP cache without probing the peer."""
+    """Read the local ARP or NDP cache without probing the peer."""
     import ctypes
     import struct
 
-    if not hasattr(ctypes, "WinDLL"):
-        return None
     address = ip_address(address)
     address = getattr(address, "ipv4_mapped", None) or address
     if address.is_loopback:
+        return None
+    if sys.platform == "linux":
+        return linux_neighbor_mac(address)
+    if not hasattr(ctypes, "WinDLL"):
         return None
     if address.version == 6:
         return ndp_mac(address)
@@ -89,6 +95,26 @@ def neighbor_mac(address):
         _, size, mac, ip, kind = struct.unpack_from("<II8s4sI", data, 4 + index * 24)
         if ip == target and size == 6 and kind in (3, 4):
             matches.add(mac[:6].hex(":"))
+    return next(iter(matches)) if len(matches) == 1 else None
+
+
+def linux_neighbor_mac(address):
+    family = "-6" if address.version == 6 else "-4"
+    target = str(address).split("%", 1)[0]
+    try:
+        result = subprocess.run(
+            ["ip", family, "-j", "neigh", "show", "to", target],
+            capture_output=True, check=True, timeout=0.5,
+        )
+        entries = json.loads(result.stdout)
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return None
+    matches = {
+        entry["lladdr"].lower() for entry in entries
+        if entry.get("dst") == target
+        and re.fullmatch(r"(?:[0-9a-f]{2}:){5}[0-9a-f]{2}", entry.get("lladdr", ""), re.IGNORECASE)
+        and set(entry.get("state", [])) & {"REACHABLE", "STALE", "DELAY", "PROBE", "PERMANENT"}
+    }
     return next(iter(matches)) if len(matches) == 1 else None
 
 

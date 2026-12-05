@@ -15,9 +15,9 @@ from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
 from server.maintenance import key, temporary_target
-from server.accounts import Accounts, installation_key_path
+from server.account_keys import installation_key_path, write_installation_key
+from server.accounts import Accounts
 from server.database import database, forget_private_database
-from server.windows_keys import dpapi
 
 
 MAGIC = b"LernBetterAccounts\x01"
@@ -62,7 +62,7 @@ def restore_accounts(source, parent, password):
     with TemporaryDirectory(dir=parent) as work:
         archive = Path(work) / "snapshot.zip"
         data = Path(work) / "data"
-        data.mkdir()
+        data.mkdir(mode=0o700)
         with Path(source).open("rb") as stream, archive.open("xb") as output:
             header = stream.read(len(MAGIC) + 28)
             if not header.startswith(MAGIC) or len(header) != len(MAGIC) + 28:
@@ -108,8 +108,7 @@ def restore_accounts(source, parent, password):
                 db.execute("DELETE FROM browser_session")
         finally:
             forget_private_database(db_path)
-        with key_path.open("xb") as output:
-            output.write(dpapi(master, protect=True))
+        write_installation_key(key_path, master)
         try:
             data.rename(target)
         except OSError:

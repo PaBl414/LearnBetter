@@ -1,0 +1,25 @@
+<!doctype html>
+<html lang="pl">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>LernBetter</title>
+  <link rel="stylesheet" href="/assets/portal.css">
+  <script defer src="/assets/portal.js"></script>
+</head>
+<body>
+  <main>
+    <p class="brand">LernBetter</p>
+    <h1>Twoja nauka</h1>
+    <p id="status" role="status">Sprawdzam dostęp urządzenia…</p>
+    <a class="button" href="/prototype/index.html" hidden id="open-preview">Otwórz makiety</a>
+    <details id="audio-check" hidden>
+      <summary>Sprawdź dźwięk</summary>
+      <button type="button" id="check-mic">Sprawdź mikrofon</button>
+      <label>Lub wybierz nagranie do odsłuchu <input id="audio-file" type="file" accept="audio/*"></label>
+      <audio id="audio-preview" controls hidden></audio>
+      <p id="audio-status" role="status"></p>
+    </details>
+  </main>
+</body>
+</html>

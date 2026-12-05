@@ -1,0 +1,101 @@
+# Wzorzec	Parafraza poprawna	Odpowiedź błędna
+Dodawanie jest przemienne.	W dodawaniu wolno zamienić kolejność składników.	Dodawanie jest nieprzemienne.
+Liczba pierwsza ma dokładnie 2 dodatnie dzielniki.	Dokładnie 2 liczby dodatnie dzielą każdą liczbę pierwszą.	Liczba pierwsza ma dokładnie 3 dodatnie dzielniki.
+Pole kwadratu o boku 7 cm wynosi 49 cm².	Kwadrat z bokiem 7 cm zajmuje pole 49 cm².	Pole kwadratu o boku 7 cm to 28 cm².
+Mediana jest środkową wartością uporządkowanego zbioru o nieparzystej liczebności.	Po ułożeniu nieparzystej liczby wyników rosnąco mediana leży pośrodku.	Mediana jest największą wartością uporządkowanego zbioru.
+Równoległe proste leżące w jednej płaszczyźnie mogą być rozłączne.	Dwie współpłaszczyznowe proste równoległe mogą mieć pusty przekrój.	Każde dwie proste równoległe przecinają się pod kątem prostym.
+Przeciwprostokątna leży naprzeciw kąta prostego.	Bok po drugiej stronie kąta prostego nazywa się przeciwprostokątną.	Przeciwprostokątna leży naprzeciw najmniejszego kąta.
+Prawdopodobieństwo zdarzenia pewnego wynosi 1.	Zdarzeniu pewnemu przypisujemy prawdopodobieństwo 1.	Prawdopodobieństwo zdarzenia pewnego wynosi 0.
+Funkcja rosnąca przyjmuje większe wartości dla większych argumentów.	Większemu argumentowi funkcji rosnącej odpowiada większa wartość.	Funkcja rosnąca zwraca mniejszą wartość dla większego argumentu.
+Suma kątów trójkąta na płaszczyźnie to 180 stopni.	W trójkącie euklidesowym kąty wewnętrzne dają łącznie 180 stopni.	Suma kątów trójkąta na płaszczyźnie to 360 stopni.
+Mnożenie przez zero daje zero.	Iloczyn z czynnikiem zerowym jest równy zeru.	Mnożenie przez zero zachowuje wartość drugiego czynnika.
+Prędkość w ruchu jednostajnym prostoliniowym jest stała.	Ruch po prostej bez zmiany prędkości to ruch jednostajny prostoliniowy.	Prędkość w ruchu jednostajnym prostoliniowym rośnie.
+Masa tego ciała to 8 kg.	To ciało ma masę 8 kg.	Masa tego ciała to 8 g.
+Energia kinetyczna rośnie z kwadratem prędkości przy stałej masie.	Dla tej samej masy energia ruchu jest proporcjonalna do kwadratu prędkości.	Energia kinetyczna przy stałej masie jest odwrotnie proporcjonalna do prędkości.
+Dźwięk nie rozchodzi się w próżni.	W próżni dźwięk się nie przenosi.	Dźwięk rozchodzi się w próżni.
+Ciało w spoczynku ma zerową energię kinetyczną.	Energia ruchu obiektu, który spoczywa, jest równa zeru.	Ciało w spoczynku ma dodatnią energię kinetyczną.
+Dżul jest jednostką energii.	Energię można wyrażać w dżulach.	Dżul służy do mierzenia długości.
+Natężenie prądu mierzy się w amperach.	Amper jest jednostką natężenia prądu.	Natężenie prądu mierzy się w woltach.
+Światło odbija się od płaskiego lustra pod tym samym kątem względem normalnej, pod jakim pada.	Kąt odbicia od płaskiego lustra jest równy kątowi padania, oba względem prostopadłej.	Kąt odbicia od płaskiego lustra jest zawsze większy od kąta padania.
+Moc urządzenia wynosi 40 W.	Urządzenie ma moc 40 W.	Moc urządzenia to 40 kW.
+Topnienie jest przejściem ze stanu stałego w ciecz.	W trakcie topnienia ciało stałe staje się cieczą.	Topnienie jest przejściem cieczy w gaz.
+Tlen ma symbol O.	Symbolem chemicznym tlenu jest O.	Symbolem tlenu jest N.
+Sód metaliczny ma symbol Na.	W zapisie chemicznym sód oznaczamy symbolem Na.	Sód metaliczny ma symbol S.
+Woda składa się z wodoru i tlenu.	Wodór i tlen to pierwiastki budujące cząsteczki wody.	Wodę budują tlen i azot.
+Utlenianie oznacza oddawanie elektronów.	Substancja ulega utlenieniu, gdy traci elektrony.	Utlenianie oznacza przyjmowanie elektronów.
+Katalizator przyspiesza reakcję przez udostępnienie drogi o niższej energii aktywacji.	Udział katalizatora daje szybszy szlak reakcji o mniejszej barierze energii.	Katalizator przyspiesza reakcję przez podwyższenie energii aktywacji.
+Liczba atomowa węgla wynosi 6.	Węgiel ma liczbę atomową 6.	Liczba atomowa węgla wynosi 8.
+W 25 °C pH czystej wody wynosi około 7.	Czysta woda w temperaturze 25 °C ma pH bliskie 7.	W 25 °C pH czystej wody wynosi około 4.
+Proton ma dodatni ładunek elektryczny.	Ładunek elektryczny protonu jest dodatni.	Proton ma ujemny ładunek elektryczny.
+Alkohole zawierają grupę hydroksylową związaną z nasyconym atomem węgla.	W alkoholu grupa OH wiąże się z nasyconym węglem.	W alkoholach grupa hydroksylowa zawsze łączy się bezpośrednio z pierścieniem aromatycznym.
+Masa próbki wynosi 10 mg.	Próbka waży 10 mg.	Masa próbki wynosi 10 g.
+Rybosomy uczestniczą w syntezie białek.	Tworzenie białek zachodzi z udziałem rybosomów.	Rybosomy odpowiadają przede wszystkim za replikację DNA.
+DNA zawiera informację genetyczną.	Informacja dziedziczna jest zapisana w DNA.	DNA pełni jedynie funkcję magazynu energii.
+Chlorofil pochłania energię światła na potrzeby fotosyntezy.	W fotosyntezie chlorofil przechwytuje energię świetlną.	Chlorofil jest głównym motorem oddychania komórkowego.
+Tętnice odprowadzają krew od serca.	Krew przepływa tętnicami w kierunku od serca.	Tętnice doprowadzają krew do serca.
+Serce człowieka ma 4 jamy.	Ludzkie serce składa się z 4 jam.	Ludzkie serce ma 3 jamy.
+Enzym przyspiesza reakcję chemiczną jako katalizator biologiczny.	Enzymy są biologicznymi katalizatorami reakcji.	Enzymy działają jako uniwersalne spowalniacze reakcji.
+Mutacja jest zmianą materiału genetycznego.	Zmianę w materiale dziedzicznym określamy mianem mutacji.	Mutacja jest zmianą położenia organizmu w środowisku.
+Mitochondria uczestniczą w oddychaniu tlenowym komórek eukariotycznych.	Oddychanie tlenowe u eukariontów przebiega z udziałem mitochondriów.	Mitochondria prowadzą fotosyntezę u eukariontów.
+Naturalna selekcja może zmieniać częstość cech w populacji.	Dobór naturalny może sprawić, że cechy staną się częstsze lub rzadsze.	Dobór naturalny wymaga świadomego planowania przez każdy organizm.
+Gatunek nie jest tym samym co populacja.	Pojęcia populacji i gatunku nie są równoważne.	Gatunek jest tym samym co populacja.
+Podmiot wskazuje wykonawcę czynności w zdaniu „Ola pisze”.	Podmiotem wskazującym osobę wykonującą czynność jest „Ola”.	W zdaniu „Ola pisze” podmiotem jest „pisze”.
+Orzeczenie mówi o czynności lub stanie podmiotu.	O tym, co podmiot robi albo w jakim jest stanie, informuje orzeczenie.	Orzeczenie określa wyłącznie cechę rzeczownika.
+Wyraz „domu” w zdaniu „Szukam domu” jest w dopełniaczu.	W połączeniu „Szukam domu” czasownik łączy się z dopełniaczem „domu”.	W zdaniu „Szukam domu” wyraz „domu” występuje w mianowniku.
+Personifikacja przypisuje cechy ludzkie zjawisku, rzeczy lub zwierzęciu.	Uosobienie nadaje cechy człowieka elementowi, który człowiekiem nie jest.	Personifikacja polega na porządkowaniu wydarzeń według dat.
+W zdaniu „Lód błyszczał jak szkło” występuje porównanie.	Lód został przyrównany do szkła pod względem połysku.	W zdaniu „Lód błyszczał jak szkło” występuje wyłącznie apostrofa.
+Przysłówek może określać sposób wykonania czynności.	Takie słowa jak „szybko” mówią, w jaki sposób coś się odbywa.	Przysłówek zawsze nazywa wykonawcę czynności.
+Pierwszoosobowy narrator opowiada z perspektywy „ja”.	Narracja w pierwszej osobie jest prowadzona z punktu widzenia mówiącego „ja”.	Narrator pierwszoosobowy używa wyłącznie bezosobowych form czasowników.
+Podsumowanie powinno syntetyzować główne wnioski.	Podsumowanie zbiera najważniejsze ustalenia w skrócie.	Zadaniem podsumowania jest wyłącznie wprowadzenie zupełnie nowego tematu.
+Wyraz „oraz” jest spójnikiem.	„Oraz” zalicza się do spójników.	„Oraz” jest przymiotnikiem.
+W zdaniu „Wiem, że pada” przecinek oddziela zdanie główne od podrzędnego.	Przecinek przed „że” wyznacza granicę zdań w przykładzie „Wiem, że pada”.	W zdaniu „Wiem, że pada” przecinek oddziela dwa przymiotniki.
+Powstanie listopadowe rozpoczęło się w 1830 roku.	Rok rozpoczęcia powstania listopadowego to 1830.	Powstanie listopadowe wybuchło w 1831 roku.
+Insurekcja kościuszkowska poprzedziła trzeci rozbiór.	Trzeci rozbiór nastąpił po powstaniu kościuszkowskim.	Trzeci rozbiór poprzedził wybuch insurekcji kościuszkowskiej.
+Kongres wiedeński przyczynił się do utworzenia Królestwa Kongresowego.	Decyzje podjęte w Wiedniu doprowadziły do powstania Królestwa Kongresowego.	Królestwo Kongresowe powołano na mocy kongresu wersalskiego.
+Piotr Wysocki założył sprzysiężenie podchorążych.	Sprzysiężenie podchorążych powstało z inicjatywy Piotra Wysockiego.	Sprzysiężenie podchorążych założył Mikołaj I.
+Powstanie styczniowe było skierowane przeciw Imperium Rosyjskiemu.	Powstańcy styczniowi walczyli z władzami Imperium Rosyjskiego.	Powstanie styczniowe było skierowane przeciw Francji.
+Wielka Emigracja nastąpiła po upadku powstania listopadowego.	Falę emigracji wywołała między innymi klęska zrywu listopadowego.	Wielka Emigracja była przyczyną wybuchu powstania listopadowego.
+Trzeci rozbiór nastąpił w 1795 roku.	Rok trzeciego rozbioru to 1795.	Trzeci rozbiór nastąpił w 1772 roku.
+Unia personalna oznacza wspólnego monarchę.	W unii personalnej dwa państwa mają jednego władcę.	Unia personalna oznacza wspólną walutę.
+Car Rosji był monarchą Królestwa Kongresowego.	Królestwem Kongresowym jako król władał car rosyjski.	Królem Królestwa Kongresowego był zawsze cesarz Austrii.
+Po upadku powstania listopadowego ograniczono autonomię Królestwa Polskiego.	Klęska zrywu listopadowego przyniosła zawężenie autonomii Królestwa.	Po upadku powstania listopadowego autonomia Królestwa wzrosła.
+Równik dzieli Ziemię na półkulę północną i południową.	Granica półkul północnej i południowej przebiega wzdłuż równika.	Równik oddziela półkulę wschodnią od zachodniej.
+Południki łączą bieguny Ziemi.	Każdy geograficzny południk biegnie między biegunami.	Południki biegną równolegle do równika.
+Ocean Spokojny jest największym oceanem.	Największą powierzchnię spośród oceanów ma Pacyfik.	Ocean Spokojny jest najmniejszym oceanem.
+Skala mapy 1:1000 oznacza, że 1 cm na mapie odpowiada 1000 cm w terenie.	W skali 1:1000 każdy 1 cm planu przedstawia 1000 cm rzeczywistej odległości.	W skali 1:1000 odcinek 1 cm oznacza 1000 m w terenie.
+Woda z topniejącego śniegu może zasilać rzeki.	Rzeki mogą otrzymywać wodę z roztopów.	Woda z roztopów nigdy nie trafia do rzek.
+Wysokość bezwzględną podaje się względem poziomu morza.	Poziom morza jest punktem odniesienia dla wysokości bezwzględnej.	Wysokość bezwzględną podaje się względem poziomu najbliższej ulicy.
+Izobary łączą punkty o tym samym ciśnieniu atmosferycznym.	Linia łącząca miejsca o równym ciśnieniu to izobara.	Izobary łączą miejsca o tej samej temperaturze.
+Erozja wodna może pogłębiać doliny.	Płynąca woda może wymywać dno, zwiększając głębokość doliny.	Erozja wodna zawsze polega na odkładaniu osadu na dnie.
+Rosa powstaje przez kondensację pary wodnej na chłodnych powierzchniach.	Para wodna skrapla się na chłodnej powierzchni i tworzy rosę.	Rosa powstaje przez topnienie skał na rozgrzanej powierzchni.
+Klimat opisuje typowe warunki atmosferyczne w dłuższym okresie.	Klimat określa prawidłowości pogody obserwowane przez wiele lat.	Klimat oznacza pogodę w jednym konkretnym momencie.
+Lista w Pythonie jest mutowalna.	Zawartość istniejącej listy w Pythonie można zmienić.	Listy w Pythonie są niemutowalne.
+W Pythonie operator == porównuje wartości.	Do sprawdzenia równości wartości służą dwa znaki równości.	Operator == przypisuje wartość zmiennej.
+Indeksy listy w Pythonie zaczynają się od 0.	Pierwszy element listy Python ma indeks 0.	Pierwszy element listy Python ma indeks 1.
+Klucz główny identyfikuje wiersz tabeli.	Wiersz tabeli można jednoznacznie znaleźć po jego kluczu głównym.	Klucz główny identyfikuje wyłącznie kolumnę niezależnie od wierszy.
+Test jednostkowy sprawdza mały fragment działania programu.	Istotą testu jednostkowego jest weryfikacja małej części kodu.	Test jednostkowy z definicji sprawdza wszystkie urządzenia i usługi produkcyjne jednocześnie.
+Kopia zapasowa służy do odtworzenia danych.	Dane można przywrócić z backupu.	Kopia zapasowa ma zapobiegać możliwości odzyskania danych.
+UTF-8 jest kodowaniem znaków.	UTF-8 określa sposób zapisu znaków w bajtach.	UTF-8 jest typem procesora.
+Funkcja może przyjąć argument i zwrócić wynik.	Do funkcji można przekazać wejście, a z wywołania otrzymać wartość.	Funkcja nie może przyjmować żadnego argumentu.
+Instrukcja break kończy wykonywanie najbliższej pętli.	Break wychodzi z pętli, w której jest bezpośrednio umieszczone.	Break uruchamia pętlę od nowa i resetuje licznik.
+HTTP 404 oznacza brak zasobu pod wskazanym adresem.	Kod 404 informuje, że żądanego zasobu nie znaleziono.	Kod 404 oznacza poprawne dostarczenie żądanego zasobu.
+Podaż opisuje ilość dobra oferowaną na rynku.	Podaż mówi, ile produktu dostawcy są gotowi dostarczyć.	Podaż opisuje wyłącznie ilość, którą klienci chcą kupić.
+Inflacja jest wzrostem ogólnego poziomu cen.	Inflacja oznacza, że przeciętny poziom cen rośnie.	Inflacja jest spadkiem ogólnego poziomu cen.
+Przychód i zysk to różne pojęcia.	Dochód po kosztach nie jest synonimem przychodu.	Przychód i zysk są zawsze tym samym.
+Budżet ujmuje planowane wpływy i wydatki.	W budżecie zestawia się przewidywane dochody i koszty.	Budżet zapisuje wyłącznie nazwy właścicieli firm.
+Koszt alternatywny to wartość najlepszego utraconego wariantu.	Wybierając jedną możliwość, rezygnujemy z korzyści najlepszej innej opcji.	Koszt alternatywny to zawsze suma wszystkich dostępnych opcji.
+Popyt opisuje gotowość kupujących do nabycia dobra.	Popyt wyraża chęć zakupu ze strony nabywców w określonych warunkach.	Popyt mierzy wyłącznie zapasy producenta.
+Cena wynosi 500 zł.	To kosztuje 500 zł.	Cena wynosi 50 zł.
+Deficyt występuje, gdy wydatki przewyższają wpływy w danym budżecie.	Przy deficycie budżet wydaje więcej, niż uzyskuje dochodu.	Deficyt oznacza, że wpływy są większe niż wydatki.
+Oszczędności mogą służyć do sfinansowania przyszłych wydatków.	Zgromadzone środki można przeznaczyć na wydatki w późniejszym czasie.	Oszczędności z definicji wydano przed ich zgromadzeniem.
+Jeżeli łączny koszt to 45 zł, trzy równe części kosztują po 15 zł.	Dzieląc kwotę 45 zł na trzy jednakowe płatności, każda wynosi 15 zł.	Jeżeli łączny koszt to 45 zł, trzy równe części kosztują po 20 zł.
+Tempo muzyczne określa szybkość wykonania.	Tempo mówi, jak szybko należy zagrać utwór.	Tempo wyznacza wyłącznie wysokość dźwięku.
+Crescendo oznacza stopniowe zwiększanie głośności.	Przy crescendo brzmienie narasta.	Crescendo oznacza stopniowe ściszanie.
+Pauza jest zapisem odcinka ciszy w muzyce.	Pauza wskazuje, kiedy i jak długo trwa przerwa w grze.	Pauza nakazuje wydobyć wskazany dźwięk bez przerwy.
+Wiolonczela jest instrumentem strunowym.	W wiolonczeli źródłem drgań są struny.	Wiolonczela należy do instrumentów dętych drewnianych.
+Nuta może oznaczać czas trwania oraz wysokość dźwięku.	Zapis nutowy pozwala odczytać długość i wysokość nuty.	Nuta służy wyłącznie do zapisu nazwiska kompozytora.
+Perspektywa w rysunku pozwala oddać głębię przestrzeni.	Z użyciem perspektywy można zilustrować wrażenie przestrzenności.	Perspektywa służy do zapisu głośności dźwięku.
+Portret przedstawia człowieka lub grupę ludzi.	W portrecie głównym tematem są ukazane osoby.	Portret z definicji przedstawia wyłącznie krajobraz bez ludzi.
+Refren zazwyczaj powraca w utworze.	Refren jest powtarzającą się częścią utworu.	Refren występuje wyłącznie raz z definicji.
+Trio tworzy trzech wykonawców.	Zespół określany jako trio ma troje wykonawców.	Trio ma pięciu wykonawców.
+Rytm opisuje następstwo wartości czasowych.	Rytm porządkuje długości następujących po sobie dźwięków i pauz.	Rytm oznacza wyłącznie wzrost głośności.

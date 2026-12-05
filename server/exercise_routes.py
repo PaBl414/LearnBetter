@@ -1,0 +1,98 @@
+"""Exercise preview, session and scoring endpoints."""
+
+from typing import Annotated, Literal
+from uuid import UUID
+
+from fastapi import Request
+from pydantic import Field
+
+from server.assessment import Model, QuestionType
+from server.catalog_routes import handled
+from server.exercises import Exercises
+from server.library_routes import Command
+
+
+Short = Annotated[str, Field(max_length=4000)]
+ChoiceId = Annotated[str, Field(max_length=48)]
+Answer = Short | Annotated[list[Short], Field(max_length=16)] | Annotated[dict[ChoiceId, ChoiceId], Field(max_length=6)] | None
+
+
+class Filters(Model):
+    set_id: UUID | None = None
+    flashcard_id: UUID | None = None
+    folder_id: UUID | None = None
+    tag_id: UUID | None = None
+    selected: Annotated[list[UUID], Field(max_length=120)] | None = None
+    stars: bool = False
+    errors: bool = False
+    knowledge: Literal["new", "learning", "known"] | None = None
+
+
+class Settings(Model):
+    kind: QuestionType
+    filters: Filters = Field(default_factory=Filters)
+    direction: Literal["front", "back", "language", "alternating"] = "back"
+    language: Literal["pl", "en"] = "pl"
+    mode: Literal["literal", "strict", "tolerant", "meaning"] = "strict"
+    diacritics: bool = True
+    count: Annotated[int, Field(ge=1, le=100)] = 6
+    seed: Annotated[int, Field(ge=0, le=2147483647)] = 42
+    graded: bool = False
+
+
+class Start(Command):
+    settings: Settings
+
+
+class Submit(Command):
+    question_id: Annotated[str, Field(pattern=r"^q[1-9][0-9]{0,2}$")]
+    answer: Answer
+
+
+class Correction(Command):
+    attempt_id: UUID
+    decision: bool | None = None
+    criteria: Annotated[list[Annotated[int, Field(ge=0, le=11)]], Field(max_length=12)] = Field(default_factory=list)
+
+
+class Alias(Command):
+    attempt_id: UUID
+
+
+def add_exercises(app, library, device):
+    engine = Exercises(library)
+
+    @app.post("/api/v1/exercises/preview")
+    def preview(request: Request, body: Settings):
+        device(request)
+        return handled(engine.preview, body.model_dump(mode="json"))
+
+    @app.post("/api/v1/exercises")
+    def start(request: Request, body: Start):
+        actor = device(request, edit=body.settings.graded)["id"]
+        return handled(engine.start, actor, body.envelope(), body.settings.model_dump(mode="json"))
+
+    @app.get("/api/v1/exercises/{ident}")
+    def session(request: Request, ident: UUID):
+        return handled(engine.view, str(ident), device(request)["id"])
+
+    @app.post("/api/v1/exercises/{ident}/answer")
+    def submit(request: Request, ident: UUID, body: Submit):
+        actor = device(request)["id"]
+        return handled(engine.submit, str(ident), body.question_id, actor, body.envelope(), body.answer)
+
+    @app.post("/api/v1/exercises/{ident}/correct")
+    def correct(request: Request, ident: UUID, body: Correction):
+        grant = device(request)
+        return handled(engine.correct, str(ident), str(body.attempt_id), grant["id"], body.envelope(),
+                       body.decision, body.criteria, grant["role"] == "edit")
+
+    @app.post("/api/v1/exercises/{ident}/alias")
+    def alias(request: Request, ident: UUID, body: Alias):
+        actor = device(request, edit=True)["id"]
+        return handled(engine.add_alias, str(ident), str(body.attempt_id), actor, body.envelope())
+
+    @app.post("/api/v1/exercises/{ident}/retry")
+    def retry(request: Request, ident: UUID, body: Command):
+        grant = device(request)
+        return handled(engine.retry_errors, str(ident), grant["id"], body.envelope(), grant["role"] == "edit")

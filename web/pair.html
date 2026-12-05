@@ -1,0 +1,25 @@
+<!doctype html>
+<html lang="pl">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Połącz urządzenie · LernBetter</title>
+  <link rel="stylesheet" href="/assets/portal.css">
+  <script defer src="/assets/portal.js"></script>
+</head>
+<body>
+  <main>
+    <p class="brand">LernBetter</p>
+    <h1>Połącz urządzenie</h1>
+    <form id="pairing" method="post">
+      <label>Nazwa urządzenia <input name="name" maxlength="48" autocomplete="off" required placeholder="Np. Telefon Pawła"></label>
+      <button disabled>Poproś o dostęp</button>
+    </form>
+    <section id="code-area" hidden>
+      <p>Porównaj ten kod z kodem w panelu Windows.</p>
+      <strong id="code"></strong>
+    </section>
+    <p id="status" role="status"></p>
+  </main>
+</body>
+</html>

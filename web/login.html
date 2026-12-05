@@ -1,0 +1,33 @@
+<!doctype html>
+<html lang="pl">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Logowanie · LernBetter</title>
+  <link rel="stylesheet" href="/assets/portal.css">
+  <script defer src="/assets/portal.js"></script>
+</head>
+<body>
+  <main>
+    <p class="brand">LernBetter</p>
+    <h1>Twoje konto</h1>
+    <form id="account-login" method="post">
+      <label>Nazwa <input name="name" maxlength="64" autocomplete="username" required></label>
+      <label>Hasło <input type="password" name="password" minlength="12" maxlength="128" autocomplete="current-password" required></label>
+      <section id="registration-captcha" hidden>
+        <p>Potwierdź rejestrację, przepisując znaki z obrazka.</p>
+        <img id="registration-image" alt="Kod CAPTCHA do przepisania">
+        <label>Kod z obrazka <input name="captcha" maxlength="32" autocomplete="off" spellcheck="false"></label>
+      </section>
+      <section id="registration-admin" hidden>
+        <p>Przekaż administratorowi numer sprawy <code id="registration-case"></code>.</p>
+        <label>Kod administratora <input name="code" maxlength="32" autocomplete="off" spellcheck="false"></label>
+      </section>
+      <button value="login" disabled>Zaloguj się</button>
+      <button value="register" disabled>Utwórz konto</button>
+    </form>
+    <p>Połączenie HTTP nie jest szyfrowane. Użyj hasła przeznaczonego tylko do LernBetter.</p>
+    <p id="status" role="status"></p>
+  </main>
+</body>
+</html>

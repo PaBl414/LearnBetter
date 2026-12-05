@@ -1,0 +1,38 @@
+name: Windows checks
+
+on: [push, pull_request]
+
+permissions:
+  contents: read
+
+jobs:
+  source-build:
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+          architecture: x64
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - name: Install pinned dependencies
+        run: |
+          python -m pip --isolated install --only-binary=:all: --require-hashes -r packaging/requirements-win.lock
+          python -m pip check
+          npm.cmd --prefix web ci
+      - name: Build web interface
+        run: |
+          npm.cmd --prefix web run build
+          node --check web/portal.js
+      - name: Test games and account registration
+        run: |
+          python -m unittest discover -s tests -p stage_13_games.py -v
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python -m unittest discover -s tests -p 'stage_2[12]*.py' -v

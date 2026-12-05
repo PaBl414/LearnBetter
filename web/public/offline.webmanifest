@@ -1,0 +1,14 @@
+{
+  "name": "LernBetter offline",
+  "short_name": "LernBetter",
+  "id": "/offline",
+  "start_url": "/offline",
+  "scope": "/",
+  "display": "standalone",
+  "background_color": "#f8fafc",
+  "theme_color": "#243a6f",
+  "icons": [
+    {"src": "/offline-icon-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any"},
+    {"src": "/offline-icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any"}
+  ]
+}

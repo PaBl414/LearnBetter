@@ -1,0 +1,31 @@
+<!doctype html>
+<html lang="pl">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>LernBetter · Makiety</title>
+  <link rel="stylesheet" href="styles.css">
+  <script src="prototype.js" defer></script>
+</head>
+<body>
+  <header class="toolbar">
+    <strong>LernBetter / Makiety</strong>
+    <label>Ekran <select id="screen">
+      <option value="home">Główna</option>
+      <option value="library">Biblioteka</option>
+      <option value="set">Zestaw</option>
+      <option value="editor">Edytor</option>
+      <option value="learn">Ucz się</option>
+      <option value="test">Test</option>
+      <option value="result">Wynik</option>
+    </select></label>
+    <label>Szerokość <select id="width">
+      <option value="auto" selected>Dopasuj</option>
+      <option value="390">390 px</option>
+      <option value="768">768 px</option>
+      <option value="1440">1440 px</option>
+    </select></label>
+  </header>
+  <div class="workspace"><section class="viewport" aria-label="Podgląd aplikacji" id="viewport"><div id="preview"></div></section></div>
+</body>
+</html>

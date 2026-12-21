@@ -705,9 +705,10 @@ def journey(origin, browser, visual_dir=None, smoke=False, workshop=False, area=
         visuals.dark_board(selector)
 
 
-    page("/progress")
+    page("/progress?tab=history")
     wait("!!document.querySelector('.calendar-details')")
     wait("document.querySelectorAll('.calendar-desktop button[tabindex=0]').length === 1")
+    page("/progress")
     click("Reset danych nauki")
     click("Sprawdź zakres resetu")
     click("Utwórz kopię i zresetuj")

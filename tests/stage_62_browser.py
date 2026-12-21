@@ -661,7 +661,7 @@ def journey(origin, browser, visual_dir=None, smoke=False, workshop=False, area=
     click("Oddaj test")
     text_present("Sprawdź przed oddaniem")
     click("Wróć do arkusza")
-    wait("!document.getElementById('review-submit-title')")
+    wait("!document.getElementById('review-submit-title')?.closest('dialog')?.open")
     click("Oddaj test")
     text_present("Sprawdź przed oddaniem")
     click("Potwierdź oddanie")

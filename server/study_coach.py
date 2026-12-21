@@ -106,7 +106,7 @@ def lesson_estimates(db):
     return samples
 
 
-def attempt_evidence(db):
+def sequenced_attempt_evidence(db):
     skipped = {(row[0], row[1]) for row in db.execute("SELECT session_id,question_id FROM exam_issue WHERE excluded=1")}
     resets = {row["card_id"]: row["history_attempt"] for row in db.execute("SELECT card_id,history_attempt FROM progress_reset")}
 
@@ -137,7 +137,13 @@ def attempt_evidence(db):
             lesson_kind=saved.get("lesson",{}).get("kind")
             source="lesson-check" if lesson_kind=="check" else "lesson" if lesson_kind=="lesson" else row["mode"]
             value = (ident, revision, direction, source, row["created_at"], bool(correct), record.get("answer"), question.get("model", ""))
-            yield value, saved.get("lesson", {}).get("parent_session_id") or row["session_id"], text, independent, {"helped": bool(helped), "corrected": "correction" in record}
+            yield row["seq"], (value, saved.get("lesson", {}).get("parent_session_id") or row["session_id"],
+                               text, independent, {"helped": bool(helped), "corrected": "correction" in record})
+
+
+def attempt_evidence(db):
+    for _, evidence in sequenced_attempt_evidence(db):
+        yield evidence
 
 
 def graded_evidence(db, *, first_text=False, since=None, independent=False, details=False, prepared=None):
@@ -279,13 +285,15 @@ def confusion_pairs(db, instant, set_id=None, *, prepared=None):
     return output[:3]
 
 
-def mistakes(db, instant, set_id=None, *, listing=None, page=1, page_size=25, status="history", full=False, prepared=None):
+def mistakes(db, instant, set_id=None, *, listing=None, page=1, page_size=25, status="history",
+             full=False, prepared=None, path_since=None, include_archived=False):
     if prepared is None:
         prepared = list(attempt_evidence(db))
     zone = ProgressReport.timezone(db)
     cards = {row["id"]: dict(row) for row in db.execute("""SELECT c.id,c.material_id,c.front,c.knowledge_revision
         FROM card c JOIN material m ON m.id=c.material_id WHERE c.available=1 AND m.kind='set'
-        AND m.trashed_at IS NULL AND m.archived_at IS NULL AND (? IS NULL OR m.id=?)""", (set_id, set_id))}
+        AND m.trashed_at IS NULL AND (m.archived_at IS NULL OR ?) AND (? IS NULL OR m.id=?)""",
+        (include_archived, set_id, set_id))}
     snoozed = {(row[0], row[1], row[2]) for row in db.execute(
         "SELECT card_id,knowledge_revision,direction FROM study_snooze WHERE until_at>?", (instant.isoformat(),))}
     recent = defaultdict(lambda: deque(maxlen=DIFFICULTY_WINDOW))
@@ -295,6 +303,8 @@ def mistakes(db, instant, set_id=None, *, listing=None, page=1, page_size=25, st
             continue
         key = card, revision, direction
         moment = datetime.fromisoformat(at)
+        if path_since and card in path_since and source in {"fsrs", "pairs", "orbit", "blocks", "gems"} and moment <= path_since[card]:
+            continue
         sample = {"source": source, "at": at, "day": moment.astimezone(zone).date().isoformat(), "correct": correct,
                   "given": given, "model": model}
         past = recent[key]

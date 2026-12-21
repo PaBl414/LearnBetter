@@ -38,6 +38,8 @@ class Scope(Model):
     origin: UUID | None = None
     replace: UUID | None = None
     selected: Annotated[list[UUID], Field(min_length=1, max_length=100)] | None = None
+    selection_token: Annotated[str, Field(pattern=r"^[a-f0-9]{64}$")] | None = None
+    preview_required: bool = False
     answer_side: Literal["front", "back"] | None = None
     seed: Annotated[int, Field(ge=0, le=2147483647)]
 
@@ -45,7 +47,13 @@ class Scope(Model):
     def check_origin(self):
         if sum(item is not None for item in (self.set_id, self.origin, self.selected)) > 1:
             raise ValueError("Choose one scope.")
+        if (self.selection_token or self.preview_required) and self.selected is None:
+            raise ValueError("A preview requires selected cards.")
         return self
+
+
+class SelectionPreview(Model):
+    ids: Annotated[list[UUID], Field(min_length=1, max_length=100)]
 
 
 class Start(Command):
@@ -94,7 +102,18 @@ def add_flashcards(app, library, device):
     @app.post("/api/v1/flashcards")
     def start(request: Request, body: Start):
         actor = device(request)["session_id"]
-        return handled(engine.start, actor, body.envelope(), body.scope.model_dump(mode="json"))
+        args = body.scope.model_dump(mode="json")
+        # Older retries must retain their original command fingerprint.
+        if args["selection_token"] is None:
+            del args["selection_token"]
+        if not args["preview_required"]:
+            del args["preview_required"]
+        return handled(engine.start, actor, body.envelope(), args)
+
+    @app.post("/api/v1/flashcards/selection-preview")
+    def selection_preview(request: Request, body: SelectionPreview):
+        device(request)
+        return handled(engine.selection_preview, [str(key) for key in body.ids])
 
     @app.get("/api/v1/flashcards/{ident}")
     def session(request: Request, ident: UUID):

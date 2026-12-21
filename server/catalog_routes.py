@@ -5,7 +5,7 @@ from typing import Annotated, Literal
 from uuid import UUID
 
 from fastapi import HTTPException, Query, Request
-from pydantic import Field, StringConstraints
+from pydantic import Field, StringConstraints, model_validator
 
 from server.catalog import Catalog, fold
 from server.assessment import Model
@@ -13,7 +13,7 @@ from server.database import database
 from server.library import Conflict, Missing
 from server.library_routes import Command
 from server.api_errors import api_error
-from server.set_reader import SetReader, RowsQuery, SelectionQuery, SetViewChanged
+from server.set_reader import SetReader, RowsQuery, SelectionQuery, SetViewChanged, SelectedRowsQuery, SelectionAvailabilityQuery
 
 
 Name = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=120)]
@@ -76,11 +76,19 @@ class Study(Command):
     ids: IDs
     folder: UUID | None = None
     selected: IDs | None = None
+    ordered: bool = False
 
 
 class Stars(Command):
     cards: IDs
     starred: bool
+    expected: Annotated[list[bool], Field(min_length=1, max_length=100)] | None = None
+
+    @model_validator(mode="after")
+    def expected_matches_cards(self):
+        if self.expected is not None and len(self.expected) != len(self.cards):
+            raise ValueError("Provide one expected state for each card.")
+        return self
 
 
 def keys(items):
@@ -124,6 +132,18 @@ def add_catalog(app, library, device):
     @app.post("/api/v1/catalog/set/{ident}/selection")
     def set_selection(request: Request, ident: UUID, body: SelectionQuery):
         return read_view(request, ident, body, reader.selection)
+
+    @app.post("/api/v1/catalog/set/{ident}/selected-rows")
+    def selected_rows(request: Request, ident: UUID, body: SelectedRowsQuery):
+        return read_view(request, ident, body, reader.selected_rows)
+
+    @app.post("/api/v1/catalog/set/{ident}/selection-availability")
+    def selection_availability(request: Request, ident: UUID, body: SelectionAvailabilityQuery):
+        return read_view(request, ident, body, reader.selection_availability)
+
+    @app.post("/api/v1/catalog/set/{ident}/star-states")
+    def star_states(request: Request, ident: UUID, body: SelectionAvailabilityQuery):
+        return read_view(request, ident, body, reader.star_states)
 
     @app.get("/api/v1/catalog/set/{ident}/cards/{card_id}")
     def set_card(request: Request, ident: UUID, card_id: UUID):
@@ -228,7 +248,7 @@ def add_catalog(app, library, device):
     def start_study(request: Request, body: Study):
         actor = device(request)["account_id"]
         return handled(catalog.study, actor, body.envelope(), keys(body.ids), str(body.folder) if body.folder else None,
-                       keys(body.selected) if body.selected is not None else None)
+                       keys(body.selected) if body.selected is not None else None, body.ordered)
 
     @app.get("/api/v1/catalog/study/{ident}")
     def study(request: Request, ident: UUID):
@@ -238,4 +258,4 @@ def add_catalog(app, library, device):
     @app.post("/api/v1/catalog/set/{ident}/stars")
     def stars(request: Request, ident: UUID, body: Stars):
         actor = device(request)["account_id"]
-        return handled(catalog.stars, actor, body.envelope(), str(ident), keys(body.cards), body.starred)
+        return handled(catalog.stars, actor, body.envelope(), str(ident), keys(body.cards), body.starred, body.expected)

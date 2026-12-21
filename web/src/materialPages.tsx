@@ -7,6 +7,7 @@ import { Link, Navigate, useNavigate, useLocation, useParams, useSearchParams } 
 import { api, hasFeature, type Material, type SetDetail, type Settings } from "./api";
 import { CardAudio, DiagramPractice, Picture, Rich, CardFace, SwipeHint, type CardMotion } from "./cardMedia";
 import { SetWorkspace } from "./setView/SetWorkspace";
+import { ReturnToSet } from "./setView/ReturnToSet";
 import type { SetOverview } from "./setView/types";
 import type { Translate } from "./i18n";
 import { Icon } from "./navigation";
@@ -56,9 +57,9 @@ export function MaterialPage({ t, settings, offline }: { t: Translate; settings:
   return <>
     <Link to={typeof state?.backTo === "string" ? state.backTo : "/library"}
       state={{ focus: "set-" + id }}>{t("← Wróć do zestawów", "← Back to sets")}</Link>
-    {overview.isPending ? <Status t={t} variant="card" /> : overview.isError ?
-      <><h1 id="page-title" tabIndex={-1}>{t("Zestaw", "Set")}</h1><Status t={t} error={overview.error} retry={() => void overview.refetch()} /></> :
-      <SetWorkspace key={id} set={overview.data} settings={settings} t={t} offline={offline} reloadOverview={()=>overview.refetch()}/>}
+    {!overview.data ? (overview.isPending ? <Status t={t} variant="card" /> :
+      <><h1 id="page-title" tabIndex={-1}>{t("Zestaw", "Set")}</h1><Status t={t} error={overview.error} retry={() => void overview.refetch()} /></>) :
+      <SetWorkspace key={(settings.session_context??settings.installation_id)+":"+id} set={overview.data} settings={settings} t={t} offline={offline} reloadOverview={()=>overview.refetch()}/>}
   </>;
 }
 
@@ -66,7 +67,7 @@ export function StudyPage({ t, settings }: { t: Translate; settings: Settings })
   const { id } = useParams();
   const [params] = useSearchParams();
   const study = useQuery({ queryKey: ["study", id], queryFn: () => api<Pick<SetDetail, "id" | "cards">>("catalog/study/" + id) });
-  return <><div className="form-actions"><Link to="/library">{t("← Wróć do biblioteki", "← Back to library")}</Link>
+  return <><div className="form-actions"><ReturnToSet settings={settings} t={t}/><Link to="/library">{t("← Wróć do biblioteki", "← Back to library")}</Link>
     <Link to={"/flashcards?origin=" + encodeURIComponent(id ?? "") + "&answer=" + answerSide(params.get("answer"))}>{t("Sortuj lub powtarzaj te fiszki", "Sort or review these cards")}</Link></div>
     {study.data ? <SetContent key={id} set={{ ...study.data, title: t("Sesja fiszek", "Flashcard session"), description: "" }} t={t} settings={settings} />
       : <Status t={t} error={study.isError} retry={study.isError ? () => void study.refetch() : undefined} />}</>;

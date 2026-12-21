@@ -282,7 +282,7 @@ class VisualCheck:
             self.viewport(1280)
 
 
-def journey(origin, browser, visual_dir=None, smoke=False, workshop=False):
+def journey(origin, browser, visual_dir=None, smoke=False, workshop=False, area=None, store=None):
     evaluate, navigate, confirm, *protocol = browser
     visuals = VisualCheck(protocol[0], evaluate, visual_dir) if visual_dir else None
 
@@ -290,7 +290,7 @@ def journey(origin, browser, visual_dir=None, smoke=False, workshop=False):
         try:
             return eventually(lambda: evaluate(expression))
         except TimeoutError as error:
-            screen = evaluate("location.pathname + ' ' + document.body.innerText.slice(0, 1100)")
+            screen = evaluate("location.pathname + ' ' + (document.body?.innerText ?? '').slice(0, 1100)")
             raise AssertionError(f"{expression}\n{screen}") from error
 
     def dom(selector):
@@ -383,9 +383,10 @@ def journey(origin, browser, visual_dir=None, smoke=False, workshop=False):
     evaluate("document.querySelector('.create-button').click()")
     fill("dialog[open] input[name=title]", "Browser deck")
     click("Utwórz zestaw", "dialog[open]")
-    click("Edytuj zestaw")
+    click("Dodaj fiszkę")
     click("Importuj karty")
-    fill("textarea[name=paste]", "\n".join(f"Term {i}\tDefinition {i}" for i in range(1, 4 if smoke else 50)))
+    size = 121 if area == "V" else 3 if smoke else 49
+    fill("textarea[name=paste]", "\n".join(f"Term {i}\tDefinition {i}" for i in range(1, size + 1)))
     click("Sprawdź i pokaż podgląd")
     click("Dodaj do szkicu")
     click("Zapisz teraz")
@@ -397,6 +398,144 @@ def journey(origin, browser, visual_dir=None, smoke=False, workshop=False):
         wait("!!document.querySelector('.editor-card:focus-within')")
         visuals.capture("editor-active-row", ".editor-card:focus-within textarea")
     print("PASS registration and saved import", flush=True)
+
+    if area == "V":
+        page("/material/"+deck+"?answer=back")
+        wait("document.querySelectorAll('.set-rows li').length===40 && !!document.querySelector('.set-inspector .flashcard')")
+        assert evaluate(r"""performance.getEntriesByType('resource').filter(entry =>
+          entry.name.includes('/api/v1/catalog/set/') && /\/(overview|rows|cards\/[^/]+)$/.test(entry.name)).length""") <= 3
+        evaluate("document.querySelector('.set-rows li:nth-child(40) .set-row-open').click()")
+        wait("document.querySelector('.set-inspector h2')?.textContent.endsWith('40')")
+        click("Następna", ".set-inspector")
+        wait("document.querySelector('.set-inspector h2')?.textContent.endsWith('41')")
+        click("Poprzednia", ".set-inspector")
+        wait("document.querySelector('.set-inspector h2')?.textContent.endsWith('40')")
+        evaluate("(() => {const back=document.querySelector('.set-back-list');if(back?.offsetWidth)back.click();})()")
+        evaluate("document.querySelector('.set-rows li:nth-child(38) input').click()")
+        click("Następna", ".set-pagination")
+        wait("document.querySelector('.set-row-number')?.textContent==='41'")
+        click("Następna", ".set-pagination")
+        wait("document.querySelector('.set-row-number')?.textContent==='81'")
+        evaluate("document.querySelector('.set-rows li:nth-child(4) input').dispatchEvent(new MouseEvent('click',{bubbles:true,shiftKey:true}))")
+        text_present("Wybrane fiszki: 47")
+        evaluate("""(() => {window.areaVFetch=window.fetch; window.fetch=async (url,options)=>{
+          if(String(url).endsWith('/rows')&&JSON.parse(options?.body||'{}').q==='Definition 38'){
+            window.areaVStaleStarted=true;
+            const response=await window.areaVFetch(url,{...options,signal:undefined});
+            await new Promise(resolve=>setTimeout(resolve,850));window.areaVStaleDone=true;return response;
+          }
+          return window.areaVFetch(url,options);
+        };})()""")
+        fill(".set-search input[type=search]", "Definition 38")
+        evaluate("document.querySelector('.set-search').requestSubmit()")
+        wait("window.areaVStaleStarted===true")
+        fill(".set-search input[type=search]", "Definition 84")
+        evaluate("document.querySelector('.set-search').requestSubmit()")
+        wait("document.querySelector('.set-row-number')?.textContent==='84'")
+        text_present("Poza filtrem: 46")
+        wait("window.areaVStaleDone===true")
+        assert evaluate("document.querySelector('.set-row-number')?.textContent==='84'")
+        evaluate("window.fetch=window.areaVFetch")
+        click("Sprawdź się tutaj")
+        text_present("Trafienie po drugiej stronie")
+        assert evaluate("""!document.querySelector('.set-rows')?.textContent.includes('Definition 84') &&
+          !document.querySelector('.set-inspector')?.textContent.includes('Definition 84')""")
+        for _ in range(3):
+            click("Odsłoń", ".set-rows")
+            text_present("Definition 84")
+            click("Ukryj", ".set-rows")
+        text_present("Odsłonięte fiszki: 1")
+        click("Pokaż zaznaczone")
+        wait("document.querySelector('.set-row-number')?.textContent==='38'")
+        assert evaluate("document.querySelectorAll('.set-rows li').length===40")
+        click("Wróć do wyników")
+        click("Wyczyść", ".set-search")
+        click("Zaznacz wszystkie wyniki (121)")
+        text_present("Wybrane fiszki: 121")
+        click("Ćwicz wybrane")
+        wait("document.querySelectorAll('.set-batches select option').length===2")
+        evaluate("document.querySelector('.set-batches input[value=lesson]').click()")
+        wait("document.querySelectorAll('.set-batches select option').length===3")
+        evaluate("document.querySelector('.set-batches input[value=browse]').click()")
+        fill(".set-batches select", "1")
+        click("Przeglądaj wybrane", ".set-batches")
+        wait("location.pathname.startsWith('/study/')")
+        text_present("Sesja fiszek")
+        click("Wróć do zestawu")
+        text_present("Wybrane fiszki: 121")
+        wait("document.querySelector('.set-batches select option:nth-child(2)')?.textContent.includes('Otwarto')")
+        click("Dodaj gwiazdki")
+        text_present("Fiszki do zmiany: 121")
+        evaluate("""(() => {window.areaVStarFetch=window.fetch;window.areaVStarOps=[];window.fetch=async (url,options)=>{
+          if(!String(url).endsWith('/stars'))return window.areaVStarFetch(url,options);
+          const body=JSON.parse(options.body);window.areaVStarOps.push(body.operation_id);
+          const response=await window.areaVStarFetch(url,options);
+          if(window.areaVStarOps.length===2)throw new TypeError('Simulated lost acknowledgement');
+          return response;
+        };})()""")
+        click("Zapisz gwiazdki", ".set-star-changes")
+        text_present("Zapisano 100 z 121 zmian")
+        click("Sprawdź i ponów", ".set-star-changes")
+        text_present("Zapisano 121 z 121 zmian")
+        assert evaluate("window.areaVStarOps[1]===window.areaVStarOps[2]")
+        click("Cofnij", ".set-star-changes")
+        click("Potwierdź cofnięcie", ".set-star-changes")
+        text_present("Cofnięto 121 z 121 zmian")
+        evaluate("window.fetch=window.areaVStarFetch")
+        click("Zamknij", ".set-star-changes")
+        click("Edytuj fiszkę", ".set-inspector-slot")
+        wait("location.pathname.startsWith('/edit/')&&location.hash.startsWith('#card-')")
+        click("← Wróć do zestawu")
+        text_present("Wybrane fiszki: 121")
+        from statistics import quantiles
+        from tests.area_v_benchmark import fixture
+        [account] = store.initialized_accounts()
+        large, keys = fixture(store.library(account))
+        page("/material/"+large+"?answer=back")
+        wait("document.querySelectorAll('.set-rows li').length===40 && !!document.querySelector('.set-inspector .flashcard')")
+        cold = evaluate("performance.now()")
+        warm = []
+        for index in range(20):
+            expected = 41 if index % 2 == 0 else 1
+            evaluate(f"""(() => {{
+              const target={expected}, start=performance.now();
+              window.areaVLatency=null;
+              let observer=new MutationObserver(()=>{{
+                if(Number(document.querySelector('.set-row-number')?.textContent)===target){{
+                  window.areaVLatency=performance.now()-start;observer.disconnect();
+                }}
+              }});
+              observer.observe(document.querySelector('main'),{{childList:true,subtree:true}});
+              const buttons=document.querySelectorAll('.set-pagination > button');
+              buttons[{1 if expected==41 else 0}].click();
+            }})()""")
+            warm.append(wait("window.areaVLatency"))
+            assert evaluate("document.querySelectorAll('.set-rows li').length===40")
+        page("/material/"+large+"?answer=back#card-"+keys[4986])
+        wait("document.querySelector('.set-inspector h2')?.textContent.endsWith('4987')")
+        jump = evaluate("performance.now()")
+        assert evaluate("""document.querySelectorAll('.set-inspector a[href^="/documents/"]').length===1""")
+        click("Edytuj fiszkę", ".set-inspector-slot")
+        wait("location.pathname.startsWith('/edit/')&&!!document.querySelector('.editor-card textarea')")
+        evaluate("window.areaVReturn=performance.now()")
+        click("← Wróć do zestawu")
+        wait("document.querySelector('.set-inspector h2')?.textContent.endsWith('4987')")
+        returned = evaluate("performance.now()-window.areaVReturn")
+        fill(".set-search input[type=search]", "lodz")
+        evaluate("(() => {window.areaVSearch=performance.now();document.querySelector('.set-search').requestSubmit();})()")
+        wait("!!document.querySelector('.set-list-heading [role=status]')?.textContent.startsWith('50 ')")
+        search_ms = evaluate("performance.now()-window.areaVSearch")
+        if protocol:
+            for width,height in ((320,640),(390,844),(768,1024),(1366,768)):
+                protocol[0]("Emulation.setDeviceMetricsOverride",width=width,height=height,deviceScaleFactor=1,mobile=False)
+                wait(f"innerWidth==={width}")
+                assert evaluate("document.querySelectorAll('.set-inspector').length===1 && document.documentElement.scrollWidth<=innerWidth+1")
+        print("V_METRICS "+json.dumps({"layer":"browser via local HTTP","cards":5000,"initial_ms":round(cold,2),
+              "anchor_4987_ms":round(jump,2),"return_from_editor_ms":round(returned,2),"search_ms":round(search_ms,2),
+              "warm_p95_ms":round(quantiles(warm,n=20,method="inclusive")[-1],2)}),flush=True)
+        print("PASS set reader: bounded pages, range selection, stale search and hidden answers", flush=True)
+        print("PASS set batches, lost star response replay, undo and return from editor", flush=True)
+        return
 
     page("/learn?tab=lesson&set="+deck+"&minutes=5")
     text_present("Twój plan")
@@ -604,6 +743,7 @@ if __name__ == "__main__":
     parser.add_argument("engine", choices=("chromium", "firefox"))
     parser.add_argument("--smoke",action="store_true")
     parser.add_argument("--workshop",action="store_true")
+    parser.add_argument("--area", choices=("V",))
     parser.add_argument("--executable", type=Path)
     parser.add_argument("--browser-arg", action="append", default=[])
     parser.add_argument("--visual-dir", type=Path, help="Chromium screenshot output from the temporary test account")
@@ -622,11 +762,12 @@ if __name__ == "__main__":
         # Chromium headless can reset a transport before Proactor reports its disconnect.
         selector = patch("uvicorn.loops.asyncio.asyncio_loop_factory", return_value=asyncio.SelectorEventLoop)
         with selector if os.name == "nt" and args.engine == "chromium" else nullcontext():
-            service = Service(Accounts(root, key=os.urandom(32)), replace(LOCAL, port=available_port()))
+            store = Accounts(root, key=os.urandom(32))
+            service = Service(store, replace(LOCAL, port=available_port()))
         try:
             with driver(args.engine, executable, profile, args.browser_arg) as browser:
                 try:
-                    journey(service.listener.url,browser,args.visual_dir,smoke=args.smoke,workshop=args.workshop)
+                    journey(service.listener.url,browser,args.visual_dir,smoke=args.smoke,workshop=args.workshop,area=args.area,store=store)
                 except Exception:
                     if args.visual_dir and args.engine=="chromium":
                         evaluate,_,_,command=browser

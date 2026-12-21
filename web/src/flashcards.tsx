@@ -6,10 +6,12 @@ import { isTextEntry, useCardSwipe } from "./accessibility";
 import { MistakesPanel } from "./studyCoach";
 import { useCallback, useEffect, useRef, useState, type KeyboardEvent } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { Link, useNavigate, useParams, useSearchParams } from "react-router-dom";
-import { api, canRetryCommand, envelope, type Settings } from "./api";
+import { Link, useLocation, useNavigate, useParams, useSearchParams } from "react-router-dom";
+import { api, canRetryCommand, envelope, HttpError, type Settings } from "./api";
 import { CardAudio, Picture, Rich, CardFace, SwipeHint, type CardMotion, type Card } from "./cardMedia";
 import type { Translate } from "./i18n";
+import { getBatchVisit, markBatch, readCardIds, type ReviewPreview } from "./setView/setStudy";
+import { ReturnToSet } from "./setView/ReturnToSet";
 
 type Mode = "browse" | "sort" | "review";
 type ReviewSettings = { timezone: string; daily_limit: number; retention: number };
@@ -31,8 +33,13 @@ const ratings = [[1, "Powtórz", "Again"], [2, "Trudno", "Hard"], [3, "Dobrze", 
 
 export function FlashcardSetup({ settings, t, offline }: { settings: Settings; t: Translate; offline: boolean }) {
   const [params, setParams] = useSearchParams();
+  const {state:routeState}=useLocation();
   const scope = params.get("set"), origin = params.get("origin");
-  const selected = params.get("cards")?.split(",").filter(value => /^[a-f0-9-]{36}$/.test(value)).slice(0, 100);
+  const {ids:selected,problem}=readCardIds(params.get("cards"),100);
+  const batch=params.get("batch")==="1";
+  const visit=getBatchVisit(routeState?.setBatch);
+  const [acceptPreview,setAcceptPreview]=useState(false);
+  const [retrying,setRetrying]=useState(false);
   const answerSide = readAnswerSide(params.get("answer"));
   const review = params.get("review") === "1";
   const [workload, setWorkload] = useState(false);
@@ -48,23 +55,42 @@ export function FlashcardSetup({ settings, t, offline }: { settings: Settings; t
   const [pendingMode,setPendingMode]=useState<Mode|null>(null);
   const retryStart = useRef<{key:string;command:ReturnType<typeof envelope>;seed:number;scope:object}>(undefined);
   const profile = home.data;
+  const batchPreview=useQuery({
+    queryKey:["study","set-batch-preview","flashcards",selected],
+    queryFn:({signal})=>api<ReviewPreview>("flashcards/selection-preview",{ids:selected},undefined,signal),
+    enabled:batch&&!!selected&&!offline,gcTime:0,retry:false,
+  });
+  const selectionToken=batchPreview.data?.selection_token;
+  const outdated=batch&&!!visit?.token&&!!selectionToken&&visit.token!==selectionToken&&!acceptPreview;
+  const invalid=!!problem||batch&&!selected;
   async function start(mode: Mode) {
-    if (!profile || starting.current || offline) return;
-    if (profile.active && !window.confirm(t("Rozpocząć nową sesję zamiast bieżącej?", "Replace the current session?"))) return;
+    if (!profile || starting.current || offline || invalid ||
+        (batch&&!retrying&&(!selectionToken||outdated||batchPreview.isError||batchPreview.isFetching))) return;
+    if (!retrying&&profile.active && !window.confirm(t("Rozpocząć nową sesję zamiast bieżącej?", "Replace the current session?"))) return;
     starting.current=true; setPendingMode(mode); setBusy(true); setMessage("");
     const args={mode,set_id:selected?.length?null:scope,origin:selected?.length?null:origin,
-      selected:selected?.length?selected:null,answer_side:answerSide,replace:profile.active?.id??null};
+      selected:selected?.length?selected:null,answer_side:answerSide,replace:profile.active?.id??null,
+      ...(batch?{selection_token:selectionToken,preview_required:true}:{})};
     const key=JSON.stringify({...args,replace:undefined});
-    const attempt=retryStart.current?.key===key?retryStart.current:{key,command:envelope(settings),seed:crypto.getRandomValues(new Uint32Array(1))[0]%2147483648,scope:args};
+    const attempt=retryStart.current??{key,command:envelope(settings),seed:crypto.getRandomValues(new Uint32Array(1))[0]%2147483648,scope:args};
     retryStart.current=attempt;
     try {
       const session = await api<{ id: string }>("flashcards", { ...attempt.command, scope: {
         ...args,...("scope" in attempt ? attempt.scope as typeof args : {}),seed:attempt.seed,
       } });
       retryStart.current=undefined;
+      setRetrying(false);
+      if(batch)markBatch(routeState?.setBatch,"started");
       void home.refetch();
-      navigate("/flashcards/" + session.id);
-    } catch (error) { if(!canRetryCommand(error)) retryStart.current=undefined; setMessage(t("Nie udało się rozpocząć. Sprawdź, czy zakres zawiera fiszki.", "Could not start. Check whether the scope contains cards.")); void home.refetch(); }
+      navigate("/flashcards/" + session.id,{state:routeState});
+    } catch (error) {
+      const uncertain=canRetryCommand(error);setRetrying(uncertain);
+      if(!uncertain)retryStart.current=undefined;
+      if(batch&&error instanceof HttpError&&error.status===409){setAcceptPreview(false);void batchPreview.refetch();}
+      setMessage(uncertain?t("Nie znamy wyniku zapisu. Sprawdź i ponów.","Save outcome unknown. Check and retry."):
+        t("Nie udało się rozpocząć. Sprawdź aktualny podgląd lub zakres fiszek.","Could not start. Check the current preview or card scope."));
+      void home.refetch();
+    }
     finally { starting.current=false; setPendingMode(null); setBusy(false); }
   }
   async function preferences(timezone: string, daily_limit: number, retention: number) {
@@ -78,6 +104,7 @@ export function FlashcardSetup({ settings, t, offline }: { settings: Settings; t
   }
 
   return <>
+    <ReturnToSet settings={settings} t={t}/>
     <h1 id="page-title" tabIndex={-1}>{t("Fiszki i powtórki", "Flashcards and reviews")}</h1>
     {home.isPending ? <p role="status">{t("Ładowanie…", "Loading…")}</p> : home.isError ? <p role="alert">{t("Nie można odczytać sesji.", "Could not load the session.")}</p> : null}
     {profile && <>
@@ -86,7 +113,9 @@ export function FlashcardSetup({ settings, t, offline }: { settings: Settings; t
         <Link to={"/flashcards/" + profile.active.id}>{t("Wznów", "Resume")} · {modeName(profile.active.mode, t)}</Link>
       </section>}
       <section className="panel catalog-form">
-        {selected?.length ? <p>{t("Wybrane fiszki do powtórki", "Selected cards to revisit")} · {selected.length}</p> :
+        {invalid?<p role="alert">{problem==="limit"?t("Jedna partia może zawierać najwyżej 100 fiszek.","A batch can contain at most 100 cards."):
+          t("Wybór musi zawierać poprawne, niepowtarzające się identyfikatory fiszek.","The selection must contain valid, unique card IDs.")}</p>:
+        selected?.length ? <p>{t("Wybrane fiszki do powtórki", "Selected cards to revisit")} · {selected.length}</p> :
           origin ? <p>{t("Zakres z wybranej sesji", "Scope from the selected session")}</p> :
           <label>{t("Zakres", "Scope")}<select value={scope ?? ""} onChange={event => {
             const next = new URLSearchParams(params);
@@ -99,7 +128,11 @@ export function FlashcardSetup({ settings, t, offline }: { settings: Settings; t
             {catalog.data?.items.filter(item => item.kind === "set" && item.card_count > 0).map(item =>
               <option key={item.id} value={item.id}>{item.title}</option>)}
           </select></label>}
-        <label>{t("Kierunek", "Direction")}<select value={answerSide} disabled={busy || params.get("mistakes") === "1"} onChange={event => {
+        {batch&&!invalid&&<p role="status">{t("Dostępne teraz w FSRS","Available now in FSRS")}: {batchPreview.data?.available_now??"…"}
+          {batchPreview.isError&&<> · {t("Nie udało się przygotować podglądu.","Could not prepare preview.")} <button onClick={()=>void batchPreview.refetch()}>{t("Ponów","Retry")}</button></>}
+          {outdated&&<> · {t("Zakres zmienił się od ostatniego podglądu.","The scope changed since the previous preview.")} <button onClick={()=>setAcceptPreview(true)}>{t("Przyjmij aktualny podgląd","Accept current preview")}</button></>}
+        </p>}
+        <label>{t("Kierunek", "Direction")}<select value={answerSide} disabled={busy || retrying || batch || params.get("mistakes") === "1"} onChange={event => {
           const next = new URLSearchParams(params);
           next.set("answer", event.target.value);
           setParams(next, { replace: true });
@@ -107,9 +140,10 @@ export function FlashcardSetup({ settings, t, offline }: { settings: Settings; t
           <option value="front">{t("Definicja → pojęcie", "Definition → term")}</option>
           <option value="back">{t("Pojęcie → definicja", "Term → definition")}</option>
         </select></label>
-        <div className="form-actions">{(selected?.length || params.get("mistakes") === "1" ? ["browse"] as const : review ? ["review", "browse", "sort"] as const : ["browse", "sort", "review"] as const).map(mode =>
-          <button key={mode} className={mode === "review" ? "primary" : undefined} disabled={busy || offline}
-            aria-busy={pendingMode===mode} onClick={() => void start(mode)}>{modeName(mode, t)}<BusyIndicator active={pendingMode===mode}/></button>)}</div>
+        <div className="form-actions">{(batch?["review"] as const:selected?.length || params.get("mistakes") === "1" ? ["browse"] as const : review ? ["review", "browse", "sort"] as const : ["browse", "sort", "review"] as const).map(mode =>
+          <button key={mode} className={mode === "review" ? "primary" : undefined} disabled={busy || offline||invalid||
+            (batch&&!retrying&&(!selectionToken||outdated||batchPreview.isError||batchPreview.isFetching))}
+            aria-busy={pendingMode===mode} onClick={() => void start(mode)}>{retrying?t("Sprawdź i ponów","Check and retry"):modeName(mode, t)}<BusyIndicator active={pendingMode===mode}/></button>)}</div>
         <p>{t("Dziś rozpoczęte nowe fiszki", "New cards introduced today")}: {profile.introduced} / {profile.settings.daily_limit} · {profile.settings.timezone}</p>
       </section>
       {settings.role === "edit" && <details className="panel flashcard-resume"><summary>{t("Ustawienia powtórek", "Review settings")}</summary>
@@ -144,6 +178,7 @@ export function FlashcardSession({ settings, t, offline, focused, setFocused }: 
   settings: Settings; t: Translate; offline: boolean; focused: boolean; setFocused: (value: boolean) => void;
 }) {
   const { id = "" } = useParams();
+  const {state:routeState}=useLocation();
   const query = useQueryClient();
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState("");
@@ -169,6 +204,9 @@ export function FlashcardSession({ settings, t, offline, focused, setFocused }: 
     refetchInterval: result => result.state.data?.mode === "review" && !result.state.data?.card && !offline ? 2000 : false });
   const [frozen,setFrozen]=useState<Player>();
   const data = frozen ?? session.data;
+  useEffect(()=>{
+    if(data?.mode==="review"&&data.active&&!data.card&&data.ratings>0)markBatch(routeState?.setBatch,"finished");
+  },[data,routeState?.setBatch]);
   const revision = data?.revision;
   useEffect(()=>{if(pointer.current){swiped.current=true;clearDrag();}},[revision]);
   const [motion, setMotion] = useState<CardMotion>();
@@ -288,6 +326,7 @@ export function FlashcardSession({ settings, t, offline, focused, setFocused }: 
       </button>
     </div>}
     {!focused && <Link to={"/flashcards?answer=" + answerSide}>{t("← Sesje fiszek", "← Flashcard sessions")}</Link>}
+    {!focused && <ReturnToSet settings={settings} t={t}/>}
     <h1 id="page-title" tabIndex={-1}>{modeName(data.mode, t)}</h1>
     {message && <p role="alert">{message}</p>}
     {savingCommand&&<p role="status">{t("Zapisywanie…","Saving…")}</p>}

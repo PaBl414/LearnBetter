@@ -30,7 +30,7 @@ export function Rich({ text, diagnostics }: { text: string; diagnostics?: Transl
 }
 
 export type CardMotion = { kind: "flip" | "next" | "previous"; target: string };
-export function CardFace({ text, identity, motion }: { text: string; identity: string; motion?: CardMotion }) {
+export function CardFace({ text, identity, motion, id }: { text: string; identity: string; motion?: CardMotion; id?: string }) {
   const node = useRef<HTMLSpanElement>(null);
   const last = useRef(motion);
   const [long, setLong] = useState(false);
@@ -67,7 +67,7 @@ export function CardFace({ text, identity, motion }: { text: string; identity: s
     const timer = window.setTimeout(clear, 180);
     return () => { clearTimeout(timer); element.removeEventListener("animationend", clear); clear(); };
   }, [identity, motion]);
-  return <span aria-live="polite" className="card-face-region"><span ref={node} className="card-face" data-layout={long ? "long" : "short"}><Rich text={text} /></span></span>;
+  return <span id={id} aria-live="polite" className="card-face-region"><span ref={node} className="card-face" data-layout={long ? "long" : "short"}><Rich text={text} /></span></span>;
 }
 
 export function SwipeHint({t}:{t:Translate}){

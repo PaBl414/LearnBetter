@@ -323,7 +323,7 @@ def journey(origin, browser, visual_dir=None, smoke=False, workshop=False, area=
 
     def answer():
         return wait(r"""(() => {
-            const prompt = document.querySelector("main")?.innerText.match(/\b(Term|Definition) (\d)\b/);
+            const prompt = document.querySelector("main")?.innerText.match(/\b(Term|Definition) (\d+)\b/);
             return prompt && (prompt[1] === "Term" ? "Definition " : "Term ") + prompt[2];
         })()""")
 
@@ -596,6 +596,7 @@ def journey(origin, browser, visual_dir=None, smoke=False, workshop=False, area=
         print("PASS smoke: directions, answer, exam, return and logout",flush=True)
         return
 
+    page("/edit/"+deck)
     fill(".editor-find input", "Term 49")
     wait("document.querySelector('[data-find-hit] textarea')?.value === 'Term 49'")
     click("Edytuj wynik")

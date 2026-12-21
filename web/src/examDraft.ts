@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
-import { api, envelope, type Settings } from "./api";
+import { api, canRetryCommand, envelope, HttpError, type Settings } from "./api";
 import type { Given, Question, Result } from "./exercises";
 import type { Citation } from "./assistant";
 
@@ -16,6 +16,7 @@ export type ExamState = {
 };
 type Patch = { answers: Record<string, Given>; marked: Record<string, boolean>; position?: number };
 type Buffer = Record<number, Patch>;
+type SaveBatch = { lease: number; patch: Patch; command: ReturnType<typeof envelope> };
 
 const blank: Patch = { answers: {}, marked: {} };
 const dirty = (patch: Patch) => Boolean(Object.keys(patch.answers).length || Object.keys(patch.marked).length || patch.position !== undefined);
@@ -42,8 +43,9 @@ export function useExamDraft(id: string, settings: Settings, offline: boolean, d
   const [buffer, setBuffer] = useState(() => readBuffer(storageKey));
   const live = useRef(buffer);
   const request = useRef<Promise<boolean> | null>(null);
+  const batch = useRef<SaveBatch | null>(null);
   const [saving, setSaving] = useState(false);
-  const [failed, setFailed] = useState(false);
+  const [failure, setFailure] = useState<{ error: unknown; retry: boolean }>();
   const [localError, setLocalError] = useState(false);
   const current = data && (buffer[data.lease] ?? blank);
   const pending = current ? dirty(current) : false;
@@ -73,12 +75,19 @@ export function useExamDraft(id: string, settings: Settings, offline: boolean, d
     const lease = active.lease;
     const patch = live.current[lease];
     if (!patch || !dirty(patch)) return Promise.resolve(true);
-    const sent: Patch = { answers: Object.fromEntries(Object.entries(patch.answers).slice(0, 8)),
-      marked: patch.marked, position: patch.position };
+    const pendingBatch = batch.current;
+    const sending = pendingBatch?.lease === lease ? pendingBatch : {
+      lease,
+      patch: { answers: Object.fromEntries(Object.entries(patch.answers).slice(0, 8)),
+        marked: patch.marked, position: patch.position },
+      command: envelope(settings, active.revision),
+    };
+    batch.current = sending;
+    const sent = sending.patch;
     setSaving(true);
     request.current = (async () => {
       try {
-        const reply = await api<ExamState>("exams/" + id + "/action", { ...envelope(settings, active.revision),
+        const reply = await api<ExamState>("exams/" + id + "/action", { ...sending.command,
           operation: { action: "save", lease, ...sent } });
         query.setQueryData<ExamState>(key, previous => previous && previous.revision > reply.revision ? previous : reply);
         const remaining = live.current[lease] ?? blank;
@@ -91,11 +100,15 @@ export function useExamDraft(id: string, settings: Settings, offline: boolean, d
           delete next[lease];
           keep(next);
         }
-        setFailed(false);
+        batch.current = null;
+        setFailure(undefined);
         return true;
-      } catch {
-        setFailed(true);
-        await query.invalidateQueries({ queryKey: key });
+      } catch (error) {
+        // A network failure can happen after commit. Reuse the exact command until it is acknowledged.
+        const retry = canRetryCommand(error);
+        if (!retry) batch.current = null;
+        setFailure({ error, retry });
+        if (error instanceof HttpError && error.status === 409) void query.invalidateQueries({ queryKey: key });
         return false;
       } finally {
         request.current = null;
@@ -106,10 +119,11 @@ export function useExamDraft(id: string, settings: Settings, offline: boolean, d
   }, [id, keep, offline, query, settings]);
 
   useEffect(() => {
-    if (!pending || saving || offline || !data?.can_write || (data.status !== "active" && data.closed_by !== "timeout")) return;
-    const timer = window.setTimeout(() => { void sync(); }, failed ? 2500 : 500);
+    if (!pending || saving || offline || failure?.retry === false || !data?.can_write ||
+        (data.status !== "active" && data.closed_by !== "timeout")) return;
+    const timer = window.setTimeout(() => { void sync(); }, failure ? 3000 : 500);
     return () => window.clearTimeout(timer);
-  }, [current, data?.can_write, data?.closed_by, data?.status, failed, offline, pending, saving, sync]);
+  }, [current, data?.can_write, data?.closed_by, data?.status, failure, offline, pending, saving, sync]);
 
   async function flush() {
     const initial = query.getQueryData<ExamState>(examKey(id));
@@ -124,9 +138,11 @@ export function useExamDraft(id: string, settings: Settings, offline: boolean, d
   const old = Object.entries(buffer).filter(([lease]) => !data?.can_write || Number(lease) !== data.lease ||
     (data.status === "closed" && data.closed_by !== "timeout"));
   function discardLocal(lease: number) {
+    if (batch.current?.lease === lease) batch.current = null;
     const next = { ...live.current };
     delete next[lease];
     keep(next);
   }
-  return { current: current ?? blank, pending, saving, failed, localError, old, edit, flush, discardLocal };
+  return { current: current ?? blank, pending, hasDraft: Object.values(buffer).some(dirty),
+    saving, failed: !!failure, failure: failure?.error, retrySave: sync, localError, old, edit, flush, discardLocal };
 }

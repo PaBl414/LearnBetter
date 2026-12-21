@@ -1,11 +1,18 @@
-import { useState, type ReactNode } from "react";
+import { useSessionCommand } from "./sessionCommand";
+import { useStudySound } from "./studySound";
+import { RoundProgress, FeedbackHeading } from "./studyPresentation";
+import { BusyIndicator, useDelayed } from "./pageStatus";
+import { WrittenAnswerDiff } from "./writtenAnswerDiff";
+import { StudyUnavailable } from "./pageStatus";
+import { useRef, useState, type ReactNode } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link, useNavigate, useParams, useSearchParams } from "react-router-dom";
-import { api, envelope, type Settings } from "./api";
+import { api, hasFeature, envelope, type Settings } from "./api";
 import { AudioClip, mediaUrl, Picture, Rich, type Clip, type Media } from "./cardMedia";
 import type { CatalogSet } from "./catalog";
 import type { Translate } from "./i18n";
 import { MeaningReview } from "./assistant";
+import { SessionProfiles } from "./sessionProfiles";
 
 export const kinds = [
   ["choice", "Wybór", "Choice"], ["truth", "Prawda / fałsz", "True / false"],
@@ -21,12 +28,12 @@ export type Question = { id: string; type: string; direction: "front" | "back"; 
   maximum: number; image?: Media; audio?: Clip; choices?: Option[]; left?: Option[];
   fields?: number; criteria?: Criterion[]; multiple?: boolean; proposed?: string; hint?: string };
 export type Given = string | string[] | Record<string, string> | null;
-export type Grade = { points: number; maximum: number; correct: boolean; pending: boolean; rule: string;
+export type Grade = { points: number; maximum: number; correct: boolean; pending: boolean; rule: string; reason?: string;
   diff?: {kind: string; given: string; expected: string}[]; criteria?: number[] };
-export type Result = { id: string; question_id: string; type: string; answer: Given; grade: Grade; model: string;
+export type Result = { id: string; question_id: string; type: string; answer: Given; grade: Grade; corrected?: boolean; model: string;
   explanation: string; prompt: string; criteria?: Criterion[]; rule_version: string; choices?: Option[]; left?: Option[] };
 type Session = { id: string; revision: number; position: number; total: number; closed: boolean;
-  graded: boolean; can_answer: boolean; question: Question | null; results: Result[];
+  confusion_set?: string | null; graded: boolean; can_answer: boolean; question: Question | null; results: Result[];
   summary: { points: number; maximum: number; streak: number; wrong: string[]; pending: boolean } | null };
 type Catalog = { items: { id: string; title: string }[]; folders: { id: string; name: string }[]; tags: { id: string; name: string }[] };
 type Scope = { set_id: string | null; flashcard_id: string | null; folder_id: string | null; tag_id: string | null; selected: string[] | null;
@@ -46,7 +53,7 @@ export function Prompt({ item, t, ordered }: { item: Question; t: Translate; ord
   return <>
     <p className="muted">{title && t(title[1], title[2])} · {item.direction === "front" ? t("Odpowiedz pojęciem", "Answer with the term")
       : t("Odpowiedz definicją", "Answer with the definition")} ({item.language.toUpperCase()})</p>
-    {item.prompt && <Rich text={item.type === "cloze" ? item.prompt.replace(/\{\{(\d+)\}\}/g, " [$1] … ") : item.prompt} />}
+    {item.prompt && <div className="question-copy"><Rich text={item.type === "cloze" ? item.prompt.replace(/\{\{(\d+)\}\}/g, " [$1] … ") : item.prompt} /></div>}
     {item.proposed && <blockquote><Rich text={item.proposed} /></blockquote>}
     {item.audio && <AudioClip clip={item.audio} />}
     {item.image && (item.type !== "diagram" || ordered) && <Picture media={item.image} t={t} practice={item.type === "diagram" || item.type === "image"} />}
@@ -58,10 +65,12 @@ export function ExerciseSetup({ settings, t, offline }: { settings: Settings; t:
   const [config, setConfig] = useState<Config>({
     filters: { set_id: params.get("set"), flashcard_id: params.get("flashcards"), folder_id: null, tag_id: null,
       selected: null, stars: false, errors: false, knowledge: null },
-    kind: "written", direction: "back", language: settings.global.language, mode: "strict", diacritics: true, count: 6, seed: 42, graded: false,
+    kind: "written", direction: params.get("direction") === "front" ? "front" : "back", language: settings.global.language, mode: "strict", diacritics: true, count: 6, seed: 42, graded: false,
   });
   const [preview, setPreview] = useState<Preview>();
   const [busy, setBusy] = useState(false);
+  const setupLock=useRef(false);
+  const [busyAction,setBusyAction]=useState<"preview"|"start"|null>(null);
   const [error, setError] = useState("");
   const browse = useQuery({ queryKey: ["library", "exercise-catalog"], queryFn: () => api<Catalog>("catalog") });
   const cards = useQuery({ queryKey: ["library", config.filters.set_id], enabled: Boolean(config.filters.set_id),
@@ -74,17 +83,19 @@ export function ExerciseSetup({ settings, t, offline }: { settings: Settings; t:
     change({ filters: next });
   }
   async function inspect(next = config) {
+    if(setupLock.current||offline)return;setupLock.current=true;setBusyAction("preview");
     setBusy(true); setError(""); setPreview(undefined);
     try { setPreview(await api<Preview>("exercises/preview", next)); } catch { setError(t("Podgląd jest niedostępny.", "Preview unavailable.")); }
-    finally { setBusy(false); }
+    finally { setupLock.current=false;setBusyAction(null);setBusy(false); }
   }
   async function start() {
+    if(setupLock.current||offline)return;setupLock.current=true;setBusyAction("start");
     setBusy(true); setError("");
     try {
       const result = await api<{ id: string }>("exercises", { ...envelope(settings), settings: config });
       navigate("/exercise/" + result.id);
     } catch { setPreview(undefined); setError(t("Zakres się zmienił. Odśwież podgląd.", "The scope changed. Refresh the preview.")); }
-    finally { setBusy(false); }
+    finally { setupLock.current=false;setBusyAction(null);setBusy(false); }
   }
   const filters = [
     ["set_id", t("Zestaw", "Set"), browse.data?.items.map(item => ({ id: item.id, name: item.title }))],
@@ -138,6 +149,7 @@ export function ExerciseSetup({ settings, t, offline }: { settings: Settings; t:
         <label><input type="checkbox" checked={config.diacritics} onChange={event => change({ diacritics: event.target.checked })} /> {t("Wymagaj znaków diakrytycznych", "Require diacritics")}</label>
         {settings.role === "edit" && <label><input type="checkbox" checked={config.graded} onChange={event => change({ graded: event.target.checked })} /> {t("Zadanie oceniane", "Graded activity")}</label>}
       </fieldset>
+      <SessionProfiles mode="exercise" settings={settings} t={t} disabled={disabled} options={{...config}} apply={profile=>change({...profile,direction:params.has("direction")?config.direction:String(profile.direction??config.direction)})}/>
       <button className="primary" disabled={disabled || (config.filters.selected?.length ?? 0) > 120}
         onClick={() => void inspect()}>{t("Pokaż podgląd", "Show preview")}</button>
       {error && <p role="alert">{error}</p>}
@@ -158,8 +170,8 @@ export function ExerciseSetup({ settings, t, offline }: { settings: Settings; t:
         {!preview.available && config.kind !== "written" && <button disabled={disabled} onClick={() => {
           const next = { ...config, kind: "written" }; change(next); void inspect(next);
         }}>{t("Zamień na pisemne", "Switch to written")}</button>}
-        <button className="primary" disabled={disabled || preview.available !== config.count} onClick={() => void start()}>
-          {t("Rozpocznij", "Start")}</button>
+        <button className="primary" disabled={disabled || preview.available !== config.count} aria-busy={busyAction==="start"} onClick={() => void start()}>
+          {t("Rozpocznij", "Start")}<BusyIndicator active={busyAction==="start"}/></button>
       </div>
     </section>}
   </>;
@@ -170,15 +182,17 @@ export function Respond({ item, t, locked, send, support }: {
 }) {
   const [value, setValue] = useState<Given>(null);
   const [sending, setSending] = useState(false);
+  const submitLock=useRef(false), composing=useRef(false);
   async function submit(given: Given) {
-    setSending(true);
-    try { await send(given); } finally { setSending(false); }
+    if(locked||submitLock.current||composing.current)return;
+    submitLock.current=true;setSending(true);
+    try { await send(given); } finally { submitLock.current=false;setSending(false); }
   }
   const disabled = locked || sending;
   return <section className="panel">
     <Prompt item={item} t={t} />
     {support ?? (item.hint && <details><summary>{t("Podpowiedź", "Hint")}</summary><Rich text={item.hint} /></details>)}
-    <form className="catalog-form" onSubmit={event => { event.preventDefault(); void submit(value); }}>
+    <form className="catalog-form" onCompositionStart={()=>{composing.current=true;}} onCompositionEnd={()=>{composing.current=false;}} onSubmit={event => { event.preventDefault(); void submit(value); }}>
       <AnswerFields item={item} t={t} value={value} setValue={setValue} disabled={disabled} />
       <div className="form-actions">
         <button className="primary" disabled={disabled}>{t("Sprawdź odpowiedź", "Submit answer")}</button>
@@ -222,9 +236,25 @@ export function AnswerFields({ item, t, value, setValue, disabled }: { item: Que
   </fieldset>;
 }
 
-export function Feedback({ item, t, allowed, canAlias, busy, correct, alias, settings }: {
-  item: Result; t: Translate; allowed: boolean; canAlias: boolean; busy: boolean;
-  correct: (decision: boolean | null, criteria: number[]) => void; alias: () => void; settings?: Settings;
+export function GradeExplanation({ grade, t, showDiff = true }: { grade: Grade; t: Translate; showDiff?: boolean }) {
+  const reasons = {
+    sign: t("Sprawdź znak liczby.", "Check the sign of the number."),
+    unit: t("Sprawdź jednostkę.", "Check the unit."),
+    case: t("Wielkość liter we wzorze ma znaczenie.", "Letter case matters in this formula."),
+    fragment: t("Brakuje wymaganej części odpowiedzi.", "A required part of the answer is missing."),
+    accepted_typo: t("Zaliczono odpowiedź z dopuszczalną literówką.", "Accepted with an allowed typo."),
+    different: t("Odpowiedź różni się od wzorca.", "The answer differs from the model."),
+  } as Record<string, string>;
+  return <>
+    {grade.reason && reasons[grade.reason] && <p>{reasons[grade.reason]}</p>}
+    {showDiff && !grade.correct && !grade.pending && grade.diff?.some(part => part.kind !== "equal") &&
+      <WrittenAnswerDiff parts={grade.diff} t={t} />}
+  </>;
+}
+
+export function Feedback({ item, t, allowed, canAlias, busy, correct, alias, settings, undo, fresh }: {
+  fresh?: boolean; item: Result; t: Translate; allowed: boolean; canAlias: boolean; busy: boolean;
+  correct: (decision: boolean | null, criteria: number[]) => void; alias: () => void; settings?: Settings; undo?: () => void;
 }) {
   const [criteria, setCriteria] = useState(item.grade.criteria ?? []);
   const format = (given: Given) => {
@@ -238,19 +268,14 @@ export function Feedback({ item, t, allowed, canAlias, busy, correct, alias, set
   };
   return <div className="assessment-feedback">
     {item.prompt && <Rich text={item.prompt} />}
-    <p><strong>{item.grade.points} / {item.grade.maximum}</strong> · {item.grade.pending ? t("Wymaga decyzji", "Needs review")
-      : item.grade.correct ? t("Poprawna", "Correct") : t("Niepełna lub błędna", "Incomplete or incorrect")}</p>
+    <FeedbackHeading fresh={fresh} result={item.grade.pending||(!item.grade.correct&&item.grade.points>0)?"partial":item.grade.correct?"correct":"wrong"}>{item.grade.points} / {item.grade.maximum} · {item.grade.pending ? t("Wymaga decyzji", "Needs review") : item.grade.correct ? t("Poprawna", "Correct") : t("Niepełna lub błędna", "Incomplete or incorrect")}</FeedbackHeading>
     <p>{t("Twoja odpowiedź", "Your answer")}: {format(item.answer) || t("brak", "empty")}</p>
     <p>{t("Wzorzec", "Model answer")}: {item.model}</p>
-    <p className="muted">{t("Reguła", "Rule")}: {item.grade.rule} · {item.rule_version}</p>
-    {item.explanation && <Rich text={item.explanation} />}
+    <details><summary>{t("Szczegóły oceny","Grading details")}</summary><p className="muted">{t("Reguła", "Rule")}: {item.grade.rule} · {item.rule_version}</p>{item.explanation && <Rich text={item.explanation} />}</details>
     {settings && item.grade.pending && typeof item.answer === "string" && <MeaningReview settings={settings} t={t}
       offline={busy} given={item.answer} sample={item.model} criteria={item.criteria?.map(row => row.label) ?? []}
       apply={allowed && item.criteria ? setCriteria : undefined} />}
-    {item.grade.diff?.some(part => part.kind !== "equal") && <details><summary>{t("Różnice", "Differences")}</summary>
-      <div className="assessment-diff">{item.grade.diff.map((part, index) => part.kind === "equal"
-        ? <span key={index}>{part.given}</span> : <span key={index}>{part.given && <del>{part.given}</del>}{part.expected && <ins>{part.expected}</ins>}</span>)}</div>
-    </details>}
+    <GradeExplanation grade={item.grade} t={t} showDiff={typeof item.answer === "string"} />
     {allowed && item.criteria ? <div className="catalog-form">
       {item.criteria.map((criterion, index) => <label key={index}><input type="checkbox" checked={criteria.includes(index)}
         disabled={busy} onChange={event => setCriteria(event.target.checked ? [...criteria, index] : criteria.filter(value => value !== index))} /> {criterion.label} · {criterion.points}</label>)}
@@ -259,6 +284,8 @@ export function Feedback({ item, t, allowed, canAlias, busy, correct, alias, set
       <button disabled={busy} onClick={() => correct(true, [])}>{t("Moja odpowiedź była poprawna", "My answer was correct")}</button>
       <button disabled={busy} onClick={() => correct(false, [])}>{t("Jednak błędna", "Actually incorrect")}</button>
     </div>}
+    {allowed && item.corrected && undo && <button type="button" disabled={busy} onClick={undo}>
+      {t("Cofnij korektę oceny", "Undo grade correction")}</button>}
     {canAlias && item.grade.correct && typeof item.answer === "string" && item.answer.trim().length <= 512 &&
       ["written", "image", "dictation"].includes(item.type) &&
       <button disabled={busy} onClick={alias}>{t("Dodaj odpowiedź jako alias", "Add answer as alias")}</button>}
@@ -272,43 +299,59 @@ export function ExerciseSession({ settings, t, offline }: { settings: Settings; 
   const navigate = useNavigate();
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState("");
+  const [freshAttempt,setFreshAttempt]=useState<string>();
   const session = useQuery({ queryKey: key, queryFn: () => api<Session>("exercises/" + id) });
-  const data = session.data;
+  const [frozen,setFrozen]=useState<Session>();
+  const data = frozen ?? session.data;
+  const sound=useStudySound(settings,!data?.graded&&data?.question?.type!=="dictation");
+  const commandLock=useRef(false);
+  const commands=useSessionCommand();
+  const savingCommand = useDelayed(busy,180);
   async function command(action: string, values: object = {}) {
-    if (!data) return;
+    if (!data || offline || commandLock.current) return;
+    commandLock.current=true;setFrozen(data);
+    if(action==="answer"&&!commands.pending.current)sound.prepare();else setFreshAttempt(undefined);
     setBusy(true); setMessage("");
     try {
-      const reply = await api<Session>("exercises/" + id + "/" + action, { ...envelope(settings, data.revision), ...values });
+      const {result:reply,replay}=await commands.send<Session>(settings,data.revision,"exercises/"+id+"/"+action,action,values,values);
       if (action === "alias") setMessage(t("Dodano alias.", "Alias added."));
       else if (action === "retry") navigate("/exercise/" + reply.id);
-      else query.setQueryData(key, reply);
+      else { if(!replay && action==="answer" && !reply.graded && reply.revision>data.revision && (query.getQueryData<Session>(key)?.revision??0)<=data.revision){const attempt=reply.results.at(-1);setFreshAttempt(attempt?.id);if(attempt&&!attempt.grade.pending&&attempt.type!=="dictation")sound.play(attempt.id,reply.closed,!attempt.grade.correct);} query.setQueryData<Session>(key, previous=>previous && previous.revision>reply.revision?previous:reply); }
     } catch {
       setMessage(t("Nie udało się wykonać operacji. Odświeżono stan ćwiczenia.", "Action failed. Exercise state refreshed."));
-      void session.refetch();
-    } finally { setBusy(false); }
+      if(!commands.pending.current) void session.refetch();
+    } finally { if(!commands.pending.current)setFrozen(undefined);commandLock.current=false;setBusy(false); }
   }
-  if (!data) return <p role={session.isError ? "alert" : "status"}>{session.isError ? t("Nie udało się otworzyć ćwiczenia.", "Could not open exercise.") : t("Ładowanie ćwiczenia…", "Loading exercise…")}</p>;
+  if (!data) return <StudyUnavailable t={t} error={session.error} retry={session.isError ? () => void session.refetch() : undefined} />;
   const correct = data.graded ? settings.role === "edit" && data.closed : data.can_answer;
-  const disabled = busy || offline;
+  const disabled = busy || offline || Boolean(commands.uncertain);
   return <>
     <Link to="/exercise">{t("← Ustawienia ćwiczeń", "← Exercise settings")}</Link>
     <h1 id="page-title" tabIndex={-1}>{data.closed ? t("Wynik ćwiczenia", "Exercise result") : t("Ćwiczenie", "Exercise")}</h1>
     {message && <p role="status">{message}</p>}
-    <p>{t("Ukończone pytania", "Questions completed")}: {data.position} / {data.total}</p>
+    {savingCommand&&<p role="status">{t("Zapisywanie…","Saving…")}</p>}
+    {commands.uncertain&&<p role="status">{t("Nie znamy wyniku zapisu.","Save outcome unknown.")} <button disabled={offline||busy} onClick={()=>void command(commands.uncertain!.action,commands.uncertain!.values)}>{t("Sprawdź i ponów","Check and retry")}</button></p>}
+    <RoundProgress completed={data.position} total={data.total} current={data.question ? data.position+1 : undefined} t={t} />
     {data.summary && <p><strong>{data.summary.points} / {data.summary.maximum} {t("pkt", "pts")}</strong> · {t("Seria", "Streak")} {data.summary.streak}
       {data.summary.pending && " · " + t("Wynik wstępny", "Provisional score")}</p>}
     {data.graded && !data.closed && <p>{t("Wynik i wzorce pojawią się po zakończeniu.", "Scores and model answers appear at the end.")}</p>}
+    {!data.closed && !data.can_answer && hasFeature(settings.capabilities, "exercise_takeover") &&
+      <button disabled={disabled} onClick={() => {
+        if (window.confirm(t("Przejąć ćwiczenie na tym urządzeniu?", "Take over the exercise on this device?"))) void command("takeover");
+      }}>{t("Przejmij ćwiczenie", "Take over exercise")}</button>}
     {data.question && <Respond key={data.question.id} item={data.question} t={t} locked={disabled || !data.can_answer}
       send={answer => command("answer", { question_id: data.question?.id, answer })} />}
-    {data.closed && Boolean(data.summary?.wrong.length) && (!data.graded || settings.role === "edit") &&
+    {data.closed && data.confusion_set && <Link to={"/material/" + data.confusion_set}>{t("Wróć do zestawu", "Back to the set")}</Link>}
+    {data.closed && !data.confusion_set && Boolean(data.summary?.wrong.length) && (!data.graded || settings.role === "edit") &&
       <button className="primary" disabled={disabled} onClick={() => void command("retry")}>{t("Powtórz błędy", "Retry errors")} · {data.summary?.wrong.length}</button>}
     {data.results.length > 0 && <section>
       <h2>{t("Sprawdzone odpowiedzi", "Reviewed answers")}</h2>
       {[...data.results].reverse().map((attempt, index) =>
         <details key={attempt.id} className="panel assessment-result" open={index === 0 || data.closed}>
           <summary>{t("Pytanie", "Question")} {data.results.length - index} · {attempt.grade.points}/{attempt.grade.maximum}</summary>
-          <Feedback item={attempt} t={t} busy={disabled} allowed={correct} canAlias={settings.role === "edit"} settings={settings}
+          <Feedback item={attempt} fresh={index===0 && attempt.id===freshAttempt} t={t} busy={disabled} allowed={correct} canAlias={settings.role === "edit"} settings={settings}
             correct={(decision, criteria) => void command("correct", { attempt_id: attempt.id, decision, criteria })}
+            undo={() => void command("correct", { attempt_id: attempt.id, undo: true })}
             alias={() => void command("alias", { attempt_id: attempt.id })} />
         </details>)}
     </section>}

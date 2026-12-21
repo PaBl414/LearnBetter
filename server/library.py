@@ -11,6 +11,8 @@ from threading import RLock
 import time
 from uuid import uuid4
 
+from server.change_feed import after_commit, changes_for
+
 from server.backup import DATABASE_FILE, copy_and_hash, fingerprint, make_backup, media_key
 from server.database import CURRENT_REVISION, SUPPORTED_BACKUPS, database, migrate, now, revision
 from server.private_media import PrivateMedia
@@ -21,11 +23,11 @@ PREFERENCES = {
     "theme": "system", "language": "pl", "text_size": 100, "letter_spacing": 0, "line_spacing": 150,
     "reduce_motion": False, "high_contrast": False, "hide_time": False, "hide_streak": False,
     "volume": 80, "front_voice": "", "back_voice": "", "front_speed": 100, "back_speed": 100,
-    "letter_shortcuts": True,
+    "letter_shortcuts": True, "study_sounds": False,
 }
 DEVICE_FIELDS = frozenset({
     "text_size", "letter_spacing", "line_spacing", "reduce_motion", "high_contrast",
-    "hide_time", "hide_streak", "volume", "letter_shortcuts",
+    "hide_time", "hide_streak", "volume", "letter_shortcuts", "study_sounds",
 })
 DEMO = (
     ("Allel", "Wariant danego genu."),
@@ -95,9 +97,9 @@ class Library:
                        (command["operation_id"], actor, digest, json.dumps(result, ensure_ascii=False), now()))
             return result
 
-    @staticmethod
-    def _event(db, topic, entity=None):
+    def _event(self, db, topic, entity=None):
         db.execute("INSERT INTO change_event(topic, entity_id, created_at) VALUES (?, ?, ?)", (topic, entity, now()))
+        after_commit(db, changes_for(self.path.resolve()).emit)
 
     def change_number(self):
         with database(self.path) as db:
@@ -120,6 +122,18 @@ class Library:
                    WHERE m.trashed_at IS NULL AND m.archived_at IS NULL AND {PUBLIC_MATERIAL}
                    GROUP BY m.id ORDER BY m.updated_at DESC, m.title, m.id"""
             )]
+
+    def recent_materials(self):
+        from server.study_coach import review_status
+        from server.review_scheduler import utc_now
+
+        with database(self.path, snapshot=True) as db:
+            items = [dict(row) for row in db.execute("""SELECT m.id,m.title,m.description,m.kind,m.updated_at,
+                count(c.id) AS card_count FROM material m LEFT JOIN card c ON c.material_id=m.id AND c.available=1
+                WHERE m.kind='set' AND m.trashed_at IS NULL AND m.archived_at IS NULL GROUP BY m.id""")]
+            review_status(db, items, utc_now(), self)
+            items.sort(key=lambda item: (item["last_studied_at"] or "", item["updated_at"], item["id"]), reverse=True)
+            return items[:5]
 
     def material(self, material_id):
         with database(self.path, snapshot=True) as db:
@@ -151,17 +165,17 @@ class Library:
             return {"id": material_id}
         return self._command(actor, command, "demo", {}, apply)
 
-    def preferences(self, device_id):
+    def preferences(self, device_id, fallback=None):
         with database(self.path, snapshot=True) as db:
-            return self._preferences(db, device_id)
+            return self._preferences(db, device_id, fallback)
 
     @staticmethod
-    def _preferences(db, device_id):
+    def _preferences(db, device_id, fallback=None):
         rows = {row["scope"]: row for row in db.execute(
-            "SELECT * FROM preference WHERE scope IN ('global', ?)", (device_id,)
+            "SELECT * FROM preference WHERE scope IN ('global', ?, ?)", (device_id, fallback)
         )}
         global_row = rows.get("global")
-        local_row = rows.get(device_id)
+        local_row = rows.get(device_id) or rows.get(fallback)
         return {
             "global": {**PREFERENCES, **(json.loads(global_row["values_json"]) if global_row else {})},
             "local": json.loads(local_row["values_json"]) if local_row else {},
@@ -169,10 +183,12 @@ class Library:
             "local_revision": local_row["revision"] if local_row else 0,
         }
 
-    def set_preferences(self, actor, command, mode, values):
+    def set_preferences(self, actor, command, mode, values, fallback=None):
         scope = "global" if mode == "global" else actor
         def apply(db):
             row = db.execute("SELECT revision, values_json FROM preference WHERE scope=?", (scope,)).fetchone()
+            if row is None and mode == "local" and fallback is not None:
+                row = db.execute("SELECT revision, values_json FROM preference WHERE scope=?", (fallback,)).fetchone()
             current = row["revision"] if row else 0
             if current != command["base_revision"]:
                 raise Conflict("Preferencje zmieniły się na innym urządzeniu.")
@@ -186,7 +202,7 @@ class Library:
                           DO UPDATE SET revision=excluded.revision, values_json=excluded.values_json""",
                        (scope, current + 1, encode(merged)))
             self._event(db, "preferences")
-            return self._preferences(db, actor)
+            return self._preferences(db, actor, fallback)
         return self._command(actor, command, f"preferences/{mode}", values, apply)
 
     def notifications(self, actor):

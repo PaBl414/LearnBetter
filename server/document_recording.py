@@ -1,6 +1,7 @@
 """Idempotent microphone chunks and atomic registration of the original."""
 
 from tempfile import SpooledTemporaryFile
+from io import BytesIO
 
 from server.database import database, now
 from server.document_read import DocumentError, MAX_UPLOAD, validate_header
@@ -28,6 +29,7 @@ class Recordings:
                              FROM recording_chunk WHERE recording_id=?""", (ident,)).fetchone()
 
     def start(self, actor, ident, extension, language):
+        self.documents.check_space()
         with database(self.library.path, write=True) as db:
             existing = db.execute("SELECT * FROM recording_upload WHERE id=?", (ident,)).fetchone()
             if existing is not None:
@@ -62,7 +64,7 @@ class Recordings:
 
     def finish(self, actor, ident, count):
         self.documents.check_space()
-        with SpooledTemporaryFile(max_size=MAX_CHUNK) as incoming:
+        with (BytesIO() if self.documents.private else SpooledTemporaryFile(max_size=MAX_CHUNK)) as incoming:
             with database(self.library.path, snapshot=True) as db:
                 row = self.require(db, actor, ident)
                 if row["document_id"]:
@@ -75,14 +77,19 @@ class Recordings:
             incoming.seek(0)
             with self.library.stage_media(incoming, limit=MAX_UPLOAD) as (file, digest, size):
                 kind = validate_header(filename, file, size)
-                with database(self.library.path, write=True) as db:
-                    row = self.require(db, actor, ident)
-                    if row["document_id"]:
-                        return {"id": row["document_id"]}
-                    if self.progress(db, ident)["next"] != count:
-                        raise Conflict("Liczba zapisanych partii się zmieniła.")
-                    result = self.documents.register(db, filename, kind, file, digest, size, row["language"])
-                    db.execute("UPDATE recording_upload SET document_id=?,updated_at=? WHERE id=?",
-                               (result["id"], now(), ident))
-                    db.execute("DELETE FROM recording_chunk WHERE recording_id=?", (ident,))
-                    return result
+                try:
+                    with database(self.library.path, write=True) as db:
+                        row = self.require(db, actor, ident)
+                        if row["document_id"]:
+                            return {"id": row["document_id"]}
+                        if self.progress(db, ident)["next"] != count:
+                            raise Conflict("Liczba zapisanych partii się zmieniła.")
+                        result = self.documents.register(db, filename, kind, file, digest, size, row["language"])
+                        db.execute("UPDATE recording_upload SET document_id=?,updated_at=? WHERE id=?",
+                                   (result["id"], now(), ident))
+                        db.execute("DELETE FROM recording_chunk WHERE recording_id=?", (ident,))
+                        return result
+                except BaseException:
+                    if self.documents.private:
+                        self.library.prune_abandoned_media()
+                    raise

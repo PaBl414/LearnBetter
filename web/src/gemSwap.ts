@@ -1,10 +1,7 @@
 import { useEffect, useRef, useState, type RefObject } from "react";
 import { flushSync } from "react-dom";
 
-export type GemStep = { board: number[]; removed: number[] };
-export type GemEffect = { signal: string | null; gem_steps?: GemStep[] };
-export type PresentGemEffect = (result: GemEffect) => Promise<void>;
-export type GemSend = (action: string, values?: object, present?: PresentGemEffect) => Promise<void>;
+import type { GameSend, GemStep } from "./gameMoves";
 
 const slideTime = 180;
 const burstTime = 240;
@@ -41,7 +38,7 @@ function playSound(context: AudioContext, success: boolean, volume: number, casc
   burst.start(start);
 }
 
-export function useGemSwap(grid: RefObject<HTMLDivElement | null>, send: GemSend,
+export function useGemSwap(grid: RefObject<HTMLDivElement | null>, send: GameSend,
   reduced: boolean, sound: boolean, volume: number) {
   const [frame, setFrame] = useState<GemStep | null>(null);
   const [moving, setMoving] = useState(false);

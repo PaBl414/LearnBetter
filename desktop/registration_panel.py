@@ -8,6 +8,7 @@ from tkinter import messagebox, simpledialog, ttk
 DECISIONS = {
     "captcha": "CAPTCHA", "captcha_failed": "Błędna CAPTCHA", "wait": "Oczekiwanie",
     "admin": "Potrzebny kod", "registered": "Utworzono konto", "name_unavailable": "Nazwa niedostępna",
+    "assistance_requested": "Prośba o weryfikację", "verify_captcha": "Potwierdzono CAPTCHA",
     "issue": "Wydano kod", "cancel": "Anulowano karę", "exception": "Przyznano wyjątek",
 }
 
@@ -59,9 +60,10 @@ def show_registration_panel(parent, risk):
         ident = selected_case()
         if ident is None:
             return
-        if action in {"cancel", "exception"}:
+        if action in {"cancel", "exception", "verify_captcha"}:
             prompt = ("Anulować aktualną karę dla tej sprawy?" if action == "cancel"
-                      else "Zezwolić na jedną rejestrację w tej sprawie bez dodatkowych wyzwań?")
+                      else "Potwierdzić tożsamość osoby w tej sprawie? Naliczony czas nadal obowiązuje."
+                      if action == "verify_captcha" else "Zezwolić na jedną rejestrację w tej sprawie bez dodatkowych wyzwań?")
             if not messagebox.askyesno("Ochrona rejestracji", prompt, parent=window):
                 return
         try:
@@ -93,7 +95,7 @@ def show_registration_panel(parent, risk):
     controls.grid(row=1, column=0, sticky="w", pady=(8, 0))
     for label, command in (
             ("Odśwież", refresh), ("Znajdź sprawę", select_case),
-            ("Wydaj kod", lambda: act("issue")), ("Anuluj karę", lambda: act("cancel")),
+            ("Potwierdź CAPTCHA", lambda: act("verify_captcha")), ("Wydaj kod", lambda: act("issue")), ("Anuluj karę", lambda: act("cancel")),
             ("Przyznaj wyjątek", lambda: act("exception"))):
         ttk.Button(controls, text=label, command=command).pack(side="left", padx=(0, 5))
     refresh()

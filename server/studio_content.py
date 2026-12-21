@@ -186,14 +186,17 @@ def request(call, rules, shape, records, *, image=None, maximum=850, **fields):
     return output
 
 
-def answer(call, action, question, records, general, history, image=None):
+def answer(call, action, question, records, general, history, image=None, *, strict=False):
     rules = ASSIST_ACTIONS[action] + (
         " Odpowiadaj wyłącznie z przekazanych źródeł. Gdy brak podstaw, zwróć pustą listę claims."
         if not general else " Gdy używasz wiedzy spoza materiału, przypisz claims bez źródeł."
     )
     if image:
         rules += " Załączony obraz też należy do wybranego źródła. Opis widocznych elementów przypisz do S1."
-    result = request(call, rules, '{"claims":[{"text":"zdanie", "refs":["ID"]}]}', records,
+    if strict:
+        rules += " Dla każdego twierdzenia podaj dosłowny cytat z jednego wybranego źródła w polu quote."
+    schema = '{"claims":[{"text":"zdanie", "refs":["ID"], "quote":"cytat"}]}' if strict else '{"claims":[{"text":"zdanie", "refs":["ID"]}]}'
+    result = request(call, rules, schema, records,
                      image=image, pytanie=question, poprzednie=history)
     claims = result.get("claims", [])
     if not isinstance(claims, list):
@@ -205,6 +208,14 @@ def answer(call, action, question, records, general, history, image=None):
             continue
         refs = item["refs"]
         if any(not isinstance(ident, str) or ident not in valid for ident in refs):
+            continue
+        if strict:
+            quote = item.get("quote")
+            if not isinstance(quote, str) or len(quote.strip()) < 4:
+                continue
+            matches = [ident for ident in refs if quote.strip() in valid[ident]["excerpt"]]
+            if matches:
+                safe.append({"text": quote.strip()[:1500], "refs": matches[:1]})
             continue
         if refs or general:
             safe.append({"text": item["text"][:1500].strip(), "refs": list(dict.fromkeys(refs))[:4]})

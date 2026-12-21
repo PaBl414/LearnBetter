@@ -5,6 +5,7 @@ from pathlib import Path
 import secrets
 from tempfile import TemporaryDirectory
 import unittest
+from unittest.mock import patch
 
 from server.accounts import Accounts
 from server.database import database
@@ -58,6 +59,25 @@ class RegistrationTests(unittest.TestCase):
         self.now += 81
         self.assertTrue(self.register("second", **client, case=wait["case"])[0]["ok"])
 
+    def test_accessible_confirmation_preserves_wait(self):
+        with patch.object(self.risk, "score", return_value=(60, 10, 0)):
+            challenge, _ = self.register()
+            self.assertEqual(challenge["status"], "captcha")
+            case = challenge["case"]
+            with self.assertRaises(ValueError):
+                self.risk.admin(case, "verify_captcha")
+            pending, _ = self.register(case=case, assistance=True)
+            self.assertTrue(pending["assistance"])
+            with self.assertRaises(ValueError):
+                self.risk.admin("f" * 32, "verify_captcha")
+            self.risk.admin(case, "verify_captcha")
+            wait, _ = self.register(case=case)
+            self.assertEqual((wait["status"], wait["retry_after"]), ("wait", 900))
+            self.now += 899
+            self.assertEqual(self.register(case=case)[0]["retry_after"], 1)
+            self.now += 1
+            self.assertTrue(self.register(case=case)[0]["ok"])
+
     def test_failed_captchas_escalate_to_a_timed_one_use_code(self):
         self.assertTrue(self.register()[0]["ok"])
         result, _ = self.register("second")
@@ -78,7 +98,7 @@ class RegistrationTests(unittest.TestCase):
 
     def test_groups_caps_retention_and_account_deletion(self):
         _, token = self.register(fp=FINGERPRINT)
-        ident = self.store.device(token)["id"]
+        ident = self.store.device(token)["account_id"]
         signals = self.risk.signals(IP, MAC, self.browser, FINGERPRINT)
         with database(self.store.path, write=True) as db:
             for _ in range(3):

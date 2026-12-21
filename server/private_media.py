@@ -34,6 +34,8 @@ class PrivateMedia:
 
 
 def media_response(path, *, media_type):
+    if isinstance(path, bytes):
+        return Response(path, media_type=media_type)
     if isinstance(path, PrivateMedia):
         return Response(path.read_bytes(), media_type=media_type)
     return FileResponse(path, media_type=media_type)

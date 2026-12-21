@@ -34,6 +34,7 @@ class Preferences(BaseModel):
     high_contrast: bool | None = None
     hide_time: bool | None = None
     hide_streak: bool | None = None
+    study_sounds: bool | None = None
     volume: Percent | None = None
     front_voice: ShortName | None = None
     back_voice: ShortName | None = None
@@ -50,11 +51,23 @@ class ReadCommand(Command):
     ids: Annotated[list[UUID], Field(max_length=100)]
 
 
-def add_library_routes(app, library, device):
+def add_library_routes(app, library, device, capabilities):
+    def preference_response(grant, values):
+        result = {**values, "role": grant["role"], "installation_id": library.installation_id,
+                  "capabilities": capabilities}
+        if "id" not in grant:
+            result["session_context"] = grant["session_id"]
+        return result
+
     @app.get("/api/v1/library")
     def materials(request: Request):
         device(request)
         return library.materials()
+
+    @app.get("/api/v1/library/recent")
+    def recent(request: Request):
+        device(request)
+        return library.recent_materials()
 
     @app.get("/api/v1/library/{material_id}")
     def material(request: Request, material_id: UUID):
@@ -68,16 +81,14 @@ def add_library_routes(app, library, device):
     def demo(request: Request, command: Command):
         grant = device(request, edit=True)
         try:
-            return library.seed_demo(grant["id"], command.envelope())
+            return library.seed_demo(grant["account_id"], command.envelope())
         except Conflict as error:
             raise HTTPException(409, str(error)) from error
 
     @app.get("/api/v1/preferences")
     def preferences(request: Request):
         grant = device(request)
-        return {
-            **library.preferences(grant["id"]), "role": grant["role"], "installation_id": library.installation_id,
-        }
+        return preference_response(grant, library.preferences(grant["session_id"], grant["account_id"]))
 
     @app.post("/api/v1/preferences/{scope}")
     def save_preferences(request: Request, scope: Literal["global", "local"], command: PreferenceCommand):
@@ -86,20 +97,20 @@ def add_library_routes(app, library, device):
         if scope == "local" and not values.keys() <= DEVICE_FIELDS:
             raise HTTPException(422, "To ustawienie obowiązuje globalnie.")
         try:
-            result = library.set_preferences(grant["id"], command.envelope(), scope, values)
+            result = library.set_preferences(grant["session_id"], command.envelope(), scope, values, grant["account_id"])
         except Conflict as error:
             raise HTTPException(409, str(error)) from error
-        return {**result, "role": grant["role"], "installation_id": library.installation_id}
+        return preference_response(grant, result)
 
     @app.get("/api/v1/notifications")
     def notifications(request: Request):
-        return library.notifications(device(request)["id"])
+        return library.notifications(device(request)["account_id"])
 
     @app.post("/api/v1/notifications/read")
     def read_notifications(request: Request, command: ReadCommand):
         grant = device(request)
         try:
-            return library.read_notifications(grant["id"], command.envelope(), [str(item) for item in command.ids])
+            return library.read_notifications(grant["account_id"], command.envelope(), [str(item) for item in command.ids])
         except Conflict as error:
             raise HTTPException(409, str(error)) from error
 

@@ -4,7 +4,7 @@ from datetime import date
 from typing import Annotated, Literal
 from uuid import UUID
 
-from fastapi import Request, Response
+from fastapi import HTTPException, Query, Request, Response
 from pydantic import Field, StringConstraints, model_validator
 
 from server.assessment import Model
@@ -12,6 +12,11 @@ from server.catalog_routes import handled
 from server.exercise_routes import Filters
 from server.library_routes import Command
 from server.progress_resets import Resets
+from server.database import database
+from server import study_coach
+import json
+from uuid import uuid4
+from server.library import Conflict, encode
 
 
 Direction = Literal["front", "back", "both"]
@@ -40,6 +45,15 @@ class Goal(Model):
 
 class SaveGoal(Command):
     goal: Goal
+
+
+class PreviewGoal(Model):
+    goal: Goal
+    ident: UUID | None = None
+
+
+class MissingPractice(Command):
+    direction: Literal["front", "back"]
 
 
 class ReminderSettings(Model):
@@ -74,8 +88,103 @@ class ApplyReset(Command):
     token: Annotated[str, Field(pattern=r"^[a-f0-9]{64}$")]
 
 
+class PracticeMistakes(Command):
+    set_id: UUID | None = None
+    listing: Literal["errors", "difficult"] = "errors"
+    status: Literal["open", "fixed", "history"] = "open"
+    direction: Literal["front", "back"]
+
+
+class Snooze(Command):
+    card: UUID
+    direction: Literal["front", "back"]
+    version: Annotated[int, Field(ge=1)]
+
+
+class UndoReset(Command):
+    token: Annotated[str, Field(pattern=r"^[a-f0-9]{64}$")]
+
+
+class ProfileCommand(Command):
+    name: Annotated[str, Field(max_length=40)] = ""
+    options: dict = Field(default_factory=dict)
+    remove: UUID | None = None
+
+
+def profile_options(mode, options):
+    from server.learning_routes import Options
+    from server.exercise_routes import Settings as ExerciseSettings
+    from server.exam_routes import Settings as ExamSettings
+    if mode in {"learn", "write", "dictation"}:
+        allowed = {"goal", "familiarity", "direction", "types", "retry_later"} if mode == "learn" else {"direction"}
+        values = {key: value for key, value in options.items() if key in allowed}
+        if values.get("goal") == "deadline": values["goal"] = "mastery"
+        validated = Options.model_validate(values).model_dump(mode="json")
+    else:
+        allowed = {"direction", "language", "mode", "diacritics", "count"} | ({"kind", "graded"} if mode == "exercise" else {"minutes", "weights"})
+        model = ExerciseSettings if mode == "exercise" else ExamSettings
+        validated = model.model_validate({key: value for key, value in options.items() if key in allowed}).model_dump(mode="json")
+    return {key: value for key, value in validated.items() if key in allowed}
+
+
 def add_progress(app, report, goals, device):
     resets = Resets(report.library, report)
+
+    @app.get("/api/v1/progress/profiles/{mode}")
+    def profiles(request: Request, mode: Literal["learn", "write", "dictation", "exercise", "exam"]):
+        device(request)
+        with database(report.library.path, snapshot=True) as db:
+            row = db.execute("SELECT value FROM study_setting WHERE key=?", ("profiles:"+mode,)).fetchone()
+            return json.loads(row[0])["items"] if row else []
+
+    @app.post("/api/v1/progress/profiles/{mode}")
+    def save_profile(request: Request, mode: Literal["learn", "write", "dictation", "exercise", "exam"], body: ProfileCommand):
+        actor = device(request)["account_id"]
+        def apply(db):
+            key = "profiles:" + mode
+            row = db.execute("SELECT value FROM study_setting WHERE key=?", (key,)).fetchone()
+            items = json.loads(row[0])["items"] if row else []
+            if body.remove:
+                items = [item for item in items if item["id"] != str(body.remove)]
+            else:
+                name = body.name.strip()
+                if not name or len(items)>=8 or any(item["name"].casefold()==name.casefold() for item in items):
+                    raise Conflict("Nieprawidłowa nazwa lub limit profili.")
+                try: options = profile_options(mode, body.options)
+                except ValueError as error: raise Conflict("Nieprawidłowe ustawienia profilu.") from error
+                items.append({"id":str(uuid4()),"name":name,"options":options})
+            db.execute("INSERT OR REPLACE INTO study_setting VALUES (?,?)", (key, encode({"version":1,"items":items})))
+            report.library._event(db,"study")
+            return items
+        return handled(report.library._command, actor, body.envelope(), "progress/profile", [mode,body.model_dump(mode="json")], apply)
+
+    @app.get("/api/v1/progress/today")
+    def today(request: Request):
+        device(request)
+        with database(report.library.path, snapshot=True) as db:
+            return study_coach.agenda(db, report.clock(), goals)
+
+    @app.get("/api/v1/progress/mistakes")
+    def mistakes(request: Request, set_id: UUID | None = None,
+                 listing: Literal["errors", "difficult"] | None = Query(None, alias="list"),
+                 page: Annotated[int, Query(ge=1)] = 1, page_size: Annotated[int, Query(ge=1, le=50)] = 25,
+                 status: Literal["open", "fixed", "history"] = "history"):
+        device(request)
+        with database(report.library.path, snapshot=True) as db:
+            return study_coach.mistakes(db, report.clock(), str(set_id) if set_id else None,
+                                       listing=listing, page=page, page_size=page_size, status=status)
+
+    @app.post("/api/v1/progress/mistakes/practice")
+    def practice(request: Request, body: PracticeMistakes):
+        actor = device(request)["account_id"]
+        return handled(study_coach.practice_queue, report.library, actor, body.envelope(),
+                       str(body.set_id) if body.set_id else None, body.listing, body.status, body.direction)
+
+    @app.post("/api/v1/progress/snooze")
+    def snooze(request: Request, body: Snooze):
+        actor = device(request)["account_id"]
+        return handled(study_coach.snooze, report.library, actor, body.envelope(), str(body.card),
+                       body.direction, body.version)
 
     @app.get("/api/v1/progress")
     def view(request: Request, set_id: UUID | None = None, direction: Direction = "both"):
@@ -90,13 +199,13 @@ def add_progress(app, report, goals, device):
 
     @app.post("/api/v1/progress/activity", status_code=204)
     def ping(request: Request, body: Heartbeat):
-        actor = device(request)["id"]
+        actor = device(request)["account_id"]
         report.ping(actor, str(body.stream), str(body.session))
         return Response(status_code=204)
 
     @app.post("/api/v1/progress/stars")
     def stars(request: Request, body: Stars):
-        actor = device(request)["id"]
+        actor = device(request)["account_id"]
         return handled(report.stars, actor, body.envelope(), [str(ident) for ident in body.ids], body.starred)
 
     @app.get("/api/v1/progress/goals")
@@ -104,8 +213,40 @@ def add_progress(app, report, goals, device):
         device(request)
         return goals.list()
 
+    @app.get("/api/v1/progress/week")
+    def week(request: Request):
+        device(request)
+        return goals.week()
+
+    @app.post("/api/v1/progress/goals/preview")
+    def goal_preview(request: Request, body: PreviewGoal):
+        device(request)
+        return handled(goals.preview,body.goal.model_dump(mode="json"),str(body.ident) if body.ident else None)
+
+    @app.get("/api/v1/progress/goals/{ident}/readiness")
+    def readiness(request: Request, ident: UUID):
+        device(request)
+        return handled(goals.readiness,str(ident))
+
+    @app.post("/api/v1/progress/goals/{ident}/missing")
+    def missing_practice(request: Request, ident: UUID, body: MissingPractice):
+        return handled(goals.practice_missing,device(request)["account_id"],body.envelope(),str(ident),body.direction)
+
+    @app.get("/api/v1/progress/cards/{ident}/history")
+    def card_history(request: Request, ident: UUID, page: Annotated[int, Query(ge=1)] = 1):
+        device(request)
+        with database(report.library.path,snapshot=True) as db:
+            return handled(study_coach.card_history,db,str(ident),page)
+
+    @app.get("/api/v1/progress/cards-to-fix/{ident}")
+    def cards_to_fix(request: Request, ident: UUID):
+        device(request)
+        with database(report.library.path,snapshot=True) as db:
+            rows=study_coach.mistakes(db,report.clock(),str(ident),listing="errors",status="open",full=True)
+            return sorted({item["id"] for item in rows if item["current"]})
+
     def save_goal(request, body, ident):
-        actor = device(request)["id"]
+        actor = device(request)["account_id"]
         goal = body.goal.model_dump(mode="json")
         goal["weekdays"].sort()
         goal["days_off"].sort()
@@ -121,7 +262,7 @@ def add_progress(app, report, goals, device):
 
     @app.post("/api/v1/progress/goals/{ident}/remove")
     def remove_goal(request: Request, ident: UUID, body: Command):
-        actor = device(request)["id"]
+        actor = device(request)["account_id"]
         return handled(goals.remove, actor, body.envelope(), str(ident))
 
     @app.get("/api/v1/progress/goals/{ident}/calendar.ics")
@@ -132,8 +273,23 @@ def add_progress(app, report, goals, device):
 
     @app.post("/api/v1/progress/reminders")
     def reminders(request: Request, body: ReminderCommand):
-        actor = device(request)["id"]
+        actor = device(request)["account_id"]
         return handled(goals.set_config, actor, body.envelope(), body.settings.model_dump(mode="json"))
+
+    @app.get("/api/v1/progress/reset/undo")
+    def undo_points(request: Request):
+        device(request, edit=True)
+        return resets.undo_points()
+
+    @app.get("/api/v1/progress/reset/undo/{ident}")
+    def undo_preview(request: Request, ident: UUID):
+        device(request, edit=True)
+        return handled(resets.undo_preview, str(ident))
+
+    @app.post("/api/v1/progress/reset/undo/{ident}")
+    def undo_reset(request: Request, ident: UUID, body: UndoReset):
+        actor = device(request, edit=True)["account_id"]
+        return handled(resets.undo, actor, body.envelope(), str(ident), body.token)
 
     @app.post("/api/v1/progress/reset/preview")
     def reset_preview(request: Request, body: Reset):
@@ -142,5 +298,8 @@ def add_progress(app, report, goals, device):
 
     @app.post("/api/v1/progress/reset")
     def reset_apply(request: Request, body: ApplyReset):
-        actor = device(request, edit=True)["id"]
-        return handled(resets.apply, actor, body.envelope(), body.reset.model_dump(mode="json"), body.token)
+        actor = device(request, edit=True)["account_id"]
+        try:
+            return handled(resets.apply, actor, body.envelope(), body.reset.model_dump(mode="json"), body.token)
+        except OSError as error:
+            raise HTTPException(503, "Nie udało się zapisać punktu przywracania. Reset został przerwany.") from error

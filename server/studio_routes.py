@@ -11,6 +11,8 @@ from server.ai_runtime import AIError, status
 from server.ai_sources import sources
 from server.catalog_routes import handled
 from server.library_routes import Command
+from server.private_media import PrivateMedia
+from fastapi.responses import Response
 from server.studio_content import CardDraft, Short
 from server.studio_starter import starter
 
@@ -75,8 +77,8 @@ def add_studio(app, studio, device):
 
     @app.get("/api/v1/studio")
     def jobs(request: Request):
-        actor = device(request)["id"]
-        return {"models": status(), "jobs": studio.jobs(actor), "items": studio.items(actor)}
+        grant=device(request);actor=grant["account_id"]
+        return {"models": status(), "jobs": studio.jobs(actor,grant["role"]=="edit"), "items": studio.items(actor)}
 
     @app.get("/api/v1/studio/starter")
     def solutions(request: Request):
@@ -103,36 +105,39 @@ def add_studio(app, studio, device):
             raise HTTPException(422, "Wybierz podcast 5, 10 lub 20 minut.")
         values = body.model_dump(mode="json", exclude={"kind", "operation_id", "installation_id", "base_revision"})
         values["sources"] = list(dict.fromkeys(values["sources"]))
-        return checked(studio.submit, grant["id"], body.envelope(), body.kind, values, grant["role"] == "edit")
+        return checked(studio.submit, grant["account_id"], body.envelope(), body.kind, values, grant["role"] == "edit")
 
     @app.post("/api/v1/studio/jobs/{ident}")
     def change(request: Request, ident: UUID, body: JobChange):
-        return checked(studio.change_job, device(request)["id"], body.envelope(), str(ident), body.action)
+        return checked(studio.change_job, device(request)["account_id"], body.envelope(), str(ident), body.action)
 
     @app.get("/api/v1/studio/items/{ident}")
     def item(request: Request, ident: UUID):
         grant = device(request)
-        return checked(studio.item, grant["id"], str(ident), grant["role"] == "edit")
+        return checked(studio.item, grant["account_id"], str(ident), grant["role"] == "edit")
 
     @app.post("/api/v1/studio/items")
     @app.post("/api/v1/studio/items/{ident}")
     def save(request: Request, body: Item, ident: UUID | None = None):
-        actor = device(request, edit=True)["id"]
+        actor = device(request, edit=True)["account_id"]
         return checked(studio.save, actor, body.envelope(), body.kind, body.title, body.body, str(ident) if ident else None,
                        list(dict.fromkeys(map(str, body.sources))))
 
     @app.get("/api/v1/studio/items/{ident}/audio")
     def audio(request: Request, ident: UUID, download: bool = False):
-        path = checked(studio.audio, device(request)["id"], str(ident))
+        path = checked(studio.audio, device(request)["account_id"], str(ident))
+        if isinstance(path, PrivateMedia):
+            headers = {"Content-Disposition": 'attachment; filename="LernBetter-podcast.wav"'} if download else None
+            return Response(path.read_bytes(), media_type="audio/wav", headers=headers)
         return FileResponse(path, media_type="audio/wav", filename="LernBetter-podcast.wav" if download else None)
 
     @app.post("/api/v1/studio/items/{ident}/exam")
     def exam(request: Request, ident: UUID, body: Command):
-        return checked(studio.start_exam, device(request)["id"], body.envelope(), str(ident))
+        return checked(studio.start_exam, device(request)["account_id"], body.envelope(), str(ident))
 
     @app.post("/api/v1/studio/cards")
     def cards(request: Request, body: Cards):
         grant = device(request, edit=True)
-        return checked(studio.cards, grant["id"], body.envelope(), body.title,
+        return checked(studio.cards, grant["account_id"], body.envelope(), body.title,
                        [card.model_dump() for card in body.cards], list(dict.fromkeys(map(str, body.sources))), True,
                        str(body.item) if body.item else None, str(body.job) if body.job else None)

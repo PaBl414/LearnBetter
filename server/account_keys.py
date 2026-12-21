@@ -22,7 +22,7 @@ def default_data_dir():
     return xdg_home("XDG_DATA_HOME", ".local/share") / "LernBetter"
 
 
-def installation_key_path(root):
+def installation_key_path(root, purpose="installation"):
     if os.name == "nt":
         directory = default_data_dir() / "PrivateKeys"
         suffix = ".dpapi"
@@ -34,15 +34,25 @@ def installation_key_path(root):
         info = directory.lstat()
         if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o077:
             raise OSError(f"Katalog kluczy musi należeć do użytkownika i mieć prywatne uprawnienia: {directory}")
-    ident = sha256(os.path.normcase(str(root.resolve())).encode()).hexdigest()
+    scope = os.path.normcase(str(root.resolve()))
+    if purpose != "installation":
+        scope += "\0" + purpose
+    ident = sha256(scope.encode()).hexdigest()
     return directory / (ident + suffix)
 
 
 def write_installation_key(path, key):
     if os.name == "nt":
         protected = dpapi(key, protect=True)
-        with path.open("xb") as file:
-            file.write(protected)
+        file = path.open("xb")
+        try:
+            with file:
+                file.write(protected)
+                file.flush()
+                os.fsync(file.fileno())
+        except OSError:
+            path.unlink(missing_ok=True)
+            raise
         return
     descriptor = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
     try:
@@ -61,14 +71,19 @@ def installation_key(root):
         if (root / "accounts.sqlite3").exists():
             raise RuntimeError("Brakuje klucza do istniejącej bazy kont.")
         write_installation_key(path, secrets.token_bytes(32))
+    return read_protected_key(path)
+
+
+def read_protected_key(path):
     if os.name == "nt":
-        return dpapi(path.read_bytes(), protect=False)
-    descriptor = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
-    with os.fdopen(descriptor, "rb") as file:
-        info = os.fstat(file.fileno())
-        if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o077:
-            raise OSError(f"Klucz musi być prywatnym plikiem właściciela: {path}")
-        key = file.read(33)
+        key = dpapi(path.read_bytes(), protect=False)
+    else:
+        descriptor = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        with os.fdopen(descriptor, "rb") as file:
+            info = os.fstat(file.fileno())
+            if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o077:
+                raise OSError(f"Klucz musi być prywatnym plikiem właściciela: {path}")
+            key = file.read(33)
     if len(key) != 32:
         raise ValueError("Nieprawidłowy klucz bazy kont.")
     return key

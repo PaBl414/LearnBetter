@@ -1,9 +1,109 @@
 import { randomUUID } from "./uuid";
 import { useEffect, useRef, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
-import { api } from "./api";
+import { api, errorMessage } from "./api";
 import type { Translate } from "./i18n";
 import { AudioClip, Drawing, Picture, mediaUrl, uploadMedia, type Media, type Point, type Region } from "./cardMedia";
+
+function usePreviewUrl(blob: Blob | undefined) {
+  const [url, setUrl] = useState<string>();
+  useEffect(() => {
+    if (!blob) { setUrl(undefined); return; }
+    const next = URL.createObjectURL(blob);
+    setUrl(next);
+    return () => URL.revokeObjectURL(next);
+  }, [blob]);
+  return url;
+}
+
+function readDimensions(image: ImageBitmap) {
+  return { width: image.width, height: image.height };
+}
+
+type Crop = { x: number; y: number; width: number; height: number };
+async function prepareImage(file: File, maxEdge: number, crop?: Crop) {
+  const image = await createImageBitmap(file, { imageOrientation: "from-image" });
+  try {
+    const original = readDimensions(image);
+    const area = crop ?? { x:0,y:0,...original };
+    if (area.x<0||area.y<0||area.width<1||area.height<1||area.x+area.width>original.width||area.y+area.height>original.height) throw Error();
+    const scale = maxEdge ? Math.min(1, maxEdge / Math.max(area.width, area.height)) : 1;
+    if (scale === 1 && !crop) return { original, dimensions: original, blob: file };
+    const canvas = document.createElement("canvas");
+    canvas.width = Math.max(1, Math.round(area.width * scale));
+    canvas.height = Math.max(1, Math.round(area.height * scale));
+    const context = canvas.getContext("2d");
+    if (!context) throw Error();
+    context.imageSmoothingQuality = "high";
+    context.drawImage(image, area.x, area.y, area.width, area.height, 0, 0, canvas.width, canvas.height);
+    const mime = file.type === "image/jpeg" ? "image/jpeg" : "image/png";
+    const blob = await new Promise<Blob>((resolve, reject) =>
+      canvas.toBlob(result => result ? resolve(result) : reject(Error()), mime, .9));
+    return { original, dimensions: { width: canvas.width, height: canvas.height }, blob };
+  } finally { image.close(); }
+}
+
+function ImageUpload({ t, busy, send }: { t: Translate; busy: boolean; send: (image: Blob) => Promise<boolean> }) {
+  const [file, setFile] = useState<File>();
+  const [maxEdge, setMaxEdge] = useState(0);
+  const [crop,setCrop]=useState<Crop>();
+  const [dimensions,setDimensions]=useState<{width:number;height:number}>();
+  const [preview, setPreview] = useState<Awaited<ReturnType<typeof prepareImage>>>();
+  const [failed, setFailed] = useState(false);
+  const original = usePreviewUrl(file);
+  const output = usePreviewUrl(preview?.blob === file ? undefined : preview?.blob);
+  const canResize = file && (file.type === "image/jpeg" || file.type === "image/png");
+  const size = ({ width, height }: { width: number; height: number }) => width + " × " + height + " px";
+  useEffect(() => {
+    if (!file) return;
+    let active = true;
+    setPreview(undefined);
+    setFailed(false);
+    void prepareImage(file, maxEdge, crop).then(value => { if (active) {setPreview(value);setDimensions(value.original);} },
+      () => { if (active) setFailed(true); });
+    return () => { active = false; };
+  }, [file, maxEdge,crop]);
+  function updateCrop(key:keyof Crop,value:number){if(!crop||!dimensions||!Number.isFinite(value))return;const next={...crop,[key]:Math.round(value)};next.x=Math.max(0,Math.min(dimensions.width-1,next.x));next.y=Math.max(0,Math.min(dimensions.height-1,next.y));next.width=Math.max(1,Math.min(dimensions.width-next.x,next.width));next.height=Math.max(1,Math.min(dimensions.height-next.y,next.height));setPreview(undefined);setCrop(next);}
+  return <div className="image-upload">
+    <label>{t("Obraz", "Image")} <input disabled={busy} type="file" accept="image/png,image/jpeg,image/gif,image/webp"
+      onChange={event => {
+        setFile(event.target.files?.[0]);
+        setPreview(undefined);
+        setMaxEdge(0);
+        setCrop(undefined);setDimensions(undefined);
+        event.target.value = "";
+      }} /></label>
+    {file && <div>
+      {canResize&&dimensions&&<><button type="button" disabled={busy} onClick={()=>{setPreview(undefined);setCrop(crop?undefined:{x:0,y:0,...dimensions});}}>{crop?t("Resetuj kadr","Reset crop"):t("Przytnij","Crop")}</button>
+      {crop&&<fieldset><legend>{t("Kadr w pikselach oryginału","Crop in original pixels")}</legend>
+        {([['x','Lewo','Left',dimensions.width-1],['y','Góra','Top',dimensions.height-1],['width','Szerokość','Width',dimensions.width-crop.x],['height','Wysokość','Height',dimensions.height-crop.y]] as const).map(([key,pl,en,max])=><label key={key}>{t(pl,en)}<input type="number" min={key==='x'||key==='y'?0:1} max={max} value={crop[key]} disabled={busy} onChange={event=>updateCrop(key,event.target.valueAsNumber)}/><input aria-label={t(pl,en)} type="range" min={key==='x'||key==='y'?0:1} max={max} value={crop[key]} disabled={busy} onChange={event=>updateCrop(key,event.target.valueAsNumber)}/></label>)}
+      </fieldset>}</>}
+      {canResize && <label>{t("Najdłuższa krawędź", "Longest edge")} <select value={maxEdge} disabled={busy}
+        onChange={event => { setPreview(undefined); setMaxEdge(Number(event.target.value)); }}>
+        <option value={0}>{t("Zachowaj rozdzielczość", "Keep resolution")}</option>
+        {[2400, 1600, 1000, 600].map(edge => <option key={edge} value={edge}>{edge} px</option>)}
+      </select></label>}
+      {!canResize && <p>{t("Rozmiar GIF i WebP jest zachowany, aby nie spłaszczać animacji.",
+        "GIF and WebP keep their size to preserve animation.")}</p>}
+      {failed && <p role="alert">{t("Nie można przygotować podglądu obrazu.", "Could not preview the image.")}</p>}
+      {!failed && !preview && <p role="status">{t("Przygotowuję podgląd…", "Preparing preview…")}</p>}
+      {preview && <div className="image-previews">
+        <figure>{original && <div style={{position:"relative",display:"inline-block"}}><img src={original} alt={t("Oryginał", "Original")} style={{display:"block"}}/>{crop&&<span aria-hidden="true" style={{position:"absolute",left:100*crop.x/preview.original.width+"%",top:100*crop.y/preview.original.height+"%",width:100*crop.width/preview.original.width+"%",height:100*crop.height/preview.original.height+"%",outline:"2px solid white",boxShadow:"0 0 0 1px black",pointerEvents:"none"}}/>}</div>}
+          <figcaption>{t("Oryginał", "Original")} · {size(preview.original)} · {file.size.toLocaleString()} B</figcaption></figure>
+        <figure>{(output ?? original) && <img src={output ?? original} alt={t("Po zmianie", "After resizing")} />}
+          <figcaption>{t("Do zapisu", "To upload")} · {size(preview.dimensions)} · {preview.blob.size.toLocaleString()} B</figcaption></figure>
+      </div>}
+      {preview && preview.blob.size > 12 * 1024 * 1024 && <p role="alert">
+        {t("Plik przekracza 12 MiB.", "The file exceeds 12 MiB.")}</p>}
+      <div className="form-actions">
+        <button type="button" disabled={busy || !preview || preview.blob.size > 12 * 1024 * 1024} onClick={async () => {
+          if (preview && await send(preview.blob)) setFile(undefined);
+        }}>{t("Dodaj ten obraz", "Attach this image")}</button>
+        <button type="button" disabled={busy} onClick={() => setFile(undefined)}>{t("Anuluj", "Cancel")}</button>
+      </div>
+    </div>}
+  </div>;
+}
 
 export function MediaEditor({ id, value, change, t }: { id: string; value: Media; change: (value: Media) => void; t: Translate }) {
   const latest = useRef(value);
@@ -25,13 +125,13 @@ export function MediaEditor({ id, value, change, t }: { id: string; value: Media
   }, []);
 
   function assign(kind: "image" | "audio", digest: string) {
-    change(kind === "image" ? { ...latest.current, image: digest } : { ...latest.current, audio: { digest, start: 0, end: null } });
+    change(kind === "image" ? { ...latest.current, image: digest, crop: null, regions: [] } : { ...latest.current, audio: { digest, start: 0, end: null } });
   }
   async function send(file: Blob, kind: "image" | "audio") {
-    if (file.size > 12 * 1024 * 1024) { setNotice(t("Limit załącznika to 12 MiB.", "Attachment limit is 12 MiB.")); return; }
+    if (file.size > 12 * 1024 * 1024) { setNotice(t("Limit załącznika to 12 MiB.", "Attachment limit is 12 MiB.")); return false; }
     setBusy(true); setNotice("");
-    try { assign(kind, (await uploadMedia(id, file, kind)).digest); }
-    catch { setNotice(t("Nie można dodać pliku.", "Could not attach the file.")); }
+    try { assign(kind, (await uploadMedia(id, file, kind)).digest); return true; }
+    catch (error) { setNotice(errorMessage(error, t, true) ?? t("Nie można dodać pliku.", "Could not attach the file.")); return false; }
     finally { setBusy(false); }
   }
   async function record() {
@@ -69,8 +169,7 @@ export function MediaEditor({ id, value, change, t }: { id: string; value: Media
 
   return <div className="media-editor">
     <div className="form-actions">
-      <label>{t("Obraz", "Image")} <input disabled={busy} type="file" accept="image/png,image/jpeg,image/gif,image/webp"
-        onChange={event => { if (event.target.files?.[0]) void send(event.target.files[0], "image"); }} /></label>
+      <ImageUpload t={t} busy={busy} send={file => send(file, "image")} />
       <label>{t("Nagranie", "Recording")} <input disabled={busy} type="file" accept="audio/wav,audio/mpeg,audio/ogg,audio/webm,audio/mp4"
         onChange={event => { if (event.target.files?.[0]) void send(event.target.files[0], "audio"); }} /></label>
       <button type="button" disabled={busy} onClick={() => void record()}>{recording ? t("Zatrzymaj", "Stop") : t("Nagraj", "Record")}</button>
@@ -88,12 +187,12 @@ export function MediaEditor({ id, value, change, t }: { id: string; value: Media
             try {
               await api("editor/" + id + "/reuse", { kind: gallery, digest });
               assign(gallery, digest); setGallery(null);
-            } catch { setNotice(t("Nie można użyć załącznika.", "Could not reuse the attachment.")); }
+            } catch (error) { setNotice(errorMessage(error, t, true) ?? t("Nie można użyć załącznika.", "Could not reuse the attachment.")); }
             finally { setBusy(false); }
           }}>{t("Użyj", "Use")} {number + 1}</button>
         </li>)}</ul>}
     </div>}
-    <details><summary>{t("Narysuj obraz", "Draw an image")}</summary><Drawing upload={file => send(file, "image")} t={t} /></details>
+    <details><summary>{t("Narysuj obraz", "Draw an image")}</summary><Drawing upload={async file => { await send(file, "image"); }} t={t} /></details>
     {value.image && <>
       <label>{t("Opis alternatywny", "Alternative text")} <input maxLength={512} value={value.alt ?? ""} onChange={event => change({ ...value, alt: event.target.value })} /></label>
       <Picture media={value} t={t} cropPreview={!drawing} points={points}

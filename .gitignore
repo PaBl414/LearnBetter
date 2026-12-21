@@ -6,16 +6,36 @@ __pycache__/
 .pytest_cache/
 /web/node_modules/
 /web/dist/
+/web/.dist-build-*/
 /runtime/
 /build/
 /dist/
 /lernbetter-stage*-*/
 
-# Installers, offline dependencies and optional model files
+# Local development plans
+/docs/codex-handoff.md
+[Pp]lan.md
+[Pp]lan-*.md
+[Pp]lan_*.md
+PLAN_*.md
+*_[Pp]lan.md
+
+# Archives and packaged releases
 *.zip
-*.whl
+*.7z
+*.rar
+*.tar
 *.tar.gz
+*.tar.bz2
+*.tar.xz
+*.tar.zst
+*.tgz
+*.tbz2
+*.txz
 *_SHA256.txt
+
+# Offline dependencies and optional model files
+*.whl
 /packaging/wheelhouse/
 /packaging/ai-tools/models/
 /packaging/ai-tools/llama/

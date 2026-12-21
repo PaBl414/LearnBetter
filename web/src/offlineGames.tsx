@@ -1,21 +1,24 @@
-import { useEffect, useRef, useState } from "react";
-import { SharedGame, type GameState } from "./games";
-import type { GemSend, GemStep } from "./gemSwap";
-import type { Pack } from "./offlineStore";
+import { adjustOrbitPace, initialOrbitPace, type OrbitPace } from "./orbitPace";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { SharedGame, type GameState, type OrbitMode } from "./games";
+import type { GameSend, GemStep } from "./gameMoves";
+import { blockPlacement, cellAnchor, type Figure } from "./blockPlacement";
+import { boardAfterPlacement, dailyBlockDate, dailyBlockPuzzle, drawBlocks, newBlockChallenge, type BlockMode } from "./blockModes";
+import { gemHint, gemMatches, gemNeighbors, gemSwap, gemSwapMatches } from "./gemRules";
+import { OrbitHud, ORBIT_DURATION, ORBIT_TRAINING_SIZE } from "./orbit";
+import { BlockResult } from "./blockResult";
+import { GameStudyResult } from "./gameStudyResult";
+import { saveOrbitTraining, type OrbitCheckpoint, type Pack } from "./offlineStore";
 import type { Translate } from "./i18n";
 
 type Game = GameState["settings"]["game"];
-type Shape = [number,number][];
-const figures:Shape[]=[[[0,0]],[[0,0],[0,1]],[[0,0],[1,0]],[[0,0],[0,1],[0,2]],[[0,0],[1,0],[2,0]],
-  [[0,0],[1,0],[1,1]],[[0,0],[0,1],[1,1]],[[0,0],[0,1],[1,0],[1,1]],
-  [[0,0],[1,0],[2,0],[2,1]],[[0,0],[0,1],[0,2],[1,1]],[[0,1],[0,2],[1,0],[1,1]]];
 const indexes=Array.from({length:64},(_,i)=>i);
-const lines=[...indexes.filter(i=>i<8).map(i=>indexes.slice(i*8,(i+1)*8)),
-  ...indexes.filter(i=>i<8).map(i=>indexes.filter(j=>j%8===i))];
 const color=()=>Math.floor(Math.random()*5);
 const tiles=()=>Array.from({length:64},color);
-const nextPieces=()=>Array.from({length:3},()=>figures[Math.floor(Math.random()*figures.length)]);
-const nearby=(a:number,b:number)=>Math.abs(a%8-b%8)+Math.abs(Math.floor(a/8)-Math.floor(b/8))===1;
+function canPlaceBlock(board: number[], pieces: (Figure | null)[]) {
+  return pieces.some(piece => piece && board.some((_, cell) => blockPlacement(board, piece, cellAnchor(cell)).valid));
+}
+
 const shuffled=<T,>(input:T[])=>{
   const items=[...input];
   for(let i=items.length-1;i>0;i--) {
@@ -24,26 +27,6 @@ const shuffled=<T,>(input:T[])=>{
   }
   return items;
 };
-function matches(board:number[]) {
-  const result=new Set<number>();
-  for(const line of lines) {
-    let start=0;
-    for(let i=1;i<=line.length;i++) {
-      if(i<line.length&&board[line[i]]%5===board[line[start]]%5) continue;
-      if(i-start>=3) for(const key of line.slice(start,i)) result.add(key);
-      start=i;
-    }
-  }
-  return result;
-}
-function swap(board:number[],a:number,b:number) {
-  const copy=[...board];
-  [copy[a],copy[b]]=[copy[b],copy[a]];
-  return copy;
-}
-function available(board:number[]) {
-  return indexes.some(a=>[a+1,a+8].some(b=>b<64&&nearby(a,b)&&board[a]%5!==board[b]%5&&matches(swap(board,a,b)).size));
-}
 function gems() {
   for(;;) {
     const board=tiles();
@@ -53,84 +36,204 @@ function gems() {
       if(key>=16&&board[key-8]===board[key-16]) forbidden.add(board[key-8]);
       if(forbidden.has(board[key])) board[key]=shuffled([0,1,2,3,4].filter(item=>!forbidden.has(item)))[0];
     }
-    if(available(board)) return board;
+    if(gemHint(board)) return board;
   }
 }
 
-function cells(board:number[],shape:Shape,anchor:number) {
-  const row=Math.floor(anchor/8), col=anchor%8;
-  if(shape.some(([dr,dc])=>row+dr>=8||col+dc>=8)) return [];
-  const keys=shape.map(([dr,dc])=>(row+dr)*8+col+dc);
-  return keys.some(key=>board[key]!==0)?[]:keys;
+function offlinePairIndexes(cards: Pack["cards"]) {
+  const normalize = (value: string) => value.normalize("NFC").toLowerCase().trim().replace(/\s+/gu, " ");
+  const edges = new Map<string, Map<string, number>>();
+  cards.forEach((card, index) => {
+    const front = normalize(card.front), back = normalize(card.back);
+    if (!front || !back) return;
+    const options = edges.get(front) ?? new Map<string, number>();
+    if (!options.has(back)) options.set(back, index);
+    edges.set(front, options);
+  });
+  const owners = new Map<string, { front: string; index: number }>();
+  function assign(front: string, visited: Set<string>): boolean {
+    for (const [back, index] of edges.get(front) ?? []) {
+      if (visited.has(back)) continue;
+      visited.add(back);
+      const current = owners.get(back);
+      if (!current || assign(current.front, visited)) {
+        owners.set(back, { front, index });
+        return true;
+      }
+    }
+    return false;
+  }
+  const longest = cards.reduce((size, card) => Math.max(size, card.front.length, card.back.length), 0);
+  const limit = longest > 240 ? 3 : longest > 120 ? 4 : 6;
+  for (const front of shuffled([...edges.keys()])) {
+    assign(front, new Set());
+    if (owners.size === limit) break;
+  }
+  return [...owners.values()].map(item => item.index);
 }
 
-export function OfflineGame({pack,mode,finish,t}: {pack:Pack;mode:Game;finish:(points:number)=>Promise<void>;t:Translate}) {
+type Props = { pack: Pack; mode: Game; finish: (result: GameState) => Promise<boolean>; t: Translate;
+  pairTraining?: boolean; blockMode?: BlockMode; orbitMode?: OrbitMode; orbitPace?: OrbitPace; hideTime?: boolean; reduceMotion?: boolean; update: (pack: Pack) => void };
+
+export function OfflineGame(props: Props) {
+  const [round, setRound] = useState(0);
+  const training = props.mode === "orbit" && props.orbitMode === "training";
+  const key = props.mode === "blocks" ? "blocks/" + (props.blockMode ?? "classic") : training ? "orbit/training" : props.mode;
+  const previous = props.pack.orbitTraining;
+  const checkpoint = training && round === 0 && previous &&
+    (previous.state.study_summary?.answered || (previous.state.settings.orbit_pace ?? "free") === (props.orbitPace ?? "free"))
+    ? previous : undefined;
+  let latest = round === 0 && !checkpoint ? props.pack.gameResults?.[key] : undefined;
+  if (latest?.daily && latest.daily.day !== dailyBlockDate()) latest = undefined;
+  return <OfflineRound {...props} key={round} resume={latest} checkpoint={checkpoint}
+    restart={() => setRound(value => value + 1)} />;
+}
+
+function OfflineRound({pack,mode,finish,t,pairTraining = false,blockMode = "classic",orbitMode = "timed",orbitPace = "free",hideTime,reduceMotion,resume,checkpoint,restart,update}: Props & {
+  resume?: GameState; checkpoint?: OrbitCheckpoint; restart: () => void;
+}) {
+  const training = mode === "orbit" && orbitMode === "training";
+  const pool = pack.cards;
+  const [queue, setQueue] = useState<OrbitCheckpoint["queue"]>(() => {
+    if (checkpoint) return checkpoint.queue;
+    if (!training || !pool.length) return [];
+    const order = shuffled(pool.map((_, index) => index));
+    return Array.from({length: ORBIT_TRAINING_SIZE}, (_, pos) => ({ index: order[pos % order.length], retry: false }));
+  });
+  const [question,setQuestion] = useState(checkpoint?.question ?? 0);
   const ids=useRef<number[]>([]);
+  const [seen] = useState(() => new Set(queue.slice(0, checkpoint?.state.study_summary?.answered ?? 0)
+    .map(item => pool[item.index].id)));
   const clock=useRef(performance.now());
   const pending=useRef(0);
   const spawned=useRef(0);
-  const saved=useRef(false);
-  const [fault,setFault]=useState("");
+  const saved=useRef(!!resume);
+  const nextPace = useRef(checkpoint?.nextPace);
+  const paceStartedAt = useRef(checkpoint?.paceStartedAt ?? Date.now());
+  const saving = useRef(false);
+  const [resultSaved, setResultSaved] = useState(!!resume);
+  const [failedSave,setFailedSave]=useState(false);
+  const [failedCheckpoint, setFailedCheckpoint] = useState(false);
   const [state,setState]=useState<GameState>(()=>{
-    const base:GameState={id:pack.id,status:"active",revision:0,settings:{game:mode,set_id:pack.material,direction:"front",
-      stars:false, sound:mode==="gems",pairs:6,static:mode!=="gems",ranked:false,quiz:"choice"},title:pack.title,paused:false,can_play:true,
-      running:true,phase:"play",points:0,elapsed_ms:0,mistakes:0,penalties:0,moves:null,signal:null,lines:0,cascades:[],shuffled:false};
-    if(mode==="blocks") return {...base,board:indexes.map(()=>0),pieces:nextPieces()};
+    if (resume) return resume;
+    if (checkpoint) return checkpoint.state;
+    const base:GameState={id:pack.id,status:"active",revision:0,settings:{game:mode,set_id:pack.material,direction:"back",
+      stars:false, sound:mode==="gems"||mode==="blocks",pairs:6,static:mode!=="gems"&&mode!=="blocks",
+      ranked:false,quiz:"choice",pair_training:pairTraining,block_mode:blockMode,orbit_mode:orbitMode,orbit_pace:training ? orbitPace : "free"},title:pack.title,paused:false,can_play:true,
+      running:true,phase:"play",points:0,elapsed_ms:0,mistakes:0,penalties:0,moves:null,signal:null,lines:0,cascades:[],shuffled:false,
+      study_summary:{correct:0,answered:0,cards:0}};
+    if (mode === "blocks") {
+      if (blockMode === "challenges") return { ...base, ...newBlockChallenge(0, 0) };
+      if (blockMode === "daily") return { ...base, ...dailyBlockPuzzle(dailyBlockDate()) };
+      const board = indexes.map(() => 0);
+      return { ...base, board, pieces: drawBlocks(board, blockMode) };
+    }
     if(mode==="gems") return {...base,board:gems(),moves:20};
     if(mode==="pairs") {
-      const list=shuffled(pack.cards.slice(0,6).flatMap((card,i)=>[
-        {label:card.front,side:"prompt" as const,id:i},{label:card.back,side:"answer" as const,id:i}]));
+      const pairs = offlinePairIndexes(pool);
+      const list=shuffled(pairs.flatMap(i=>[
+        {label:pool[i].front,side:"prompt" as const,id:i},{label:pool[i].back,side:"answer" as const,id:i}]));
       ids.current=list.map(item=>item.id);
-      return {...base,tiles:list};
+      return {...base,tiles:list,settings:{...base.settings,pairs:pairs.length}};
     }
-    return base;
+    return training && orbitPace === "adaptive" ? { ...base, pace: initialOrbitPace, pace_elapsed_ms: 0 } : base;
   });
-  const [question,setQuestion]=useState(0);
-  const pool=pack.cards;
-  const [options,setOptions]=useState<string[]>(()=>[]);
-  useEffect(()=>{
-    const expected=pool[question%pool.length]?.back;
-    if(expected) setOptions(shuffled([expected,...shuffled([...new Set(pool.map(card=>card.back))].filter(item=>item!==expected)).slice(0,3)]));
-  },[question,pool]);
+  const card = pool[queue[question]?.index ?? (question % pool.length)];
+  const options = useMemo(() => {
+    if (!card) return [];
+    const distractors = [...new Set(pool.map(item => item.back))].filter(answer => answer !== card.back);
+    if (!training) return shuffled([card.back, ...shuffled(distractors).slice(0, 3)]);
+    const wrong = distractors.slice(question % Math.max(1, distractors.length))
+      .concat(distractors.slice(0, question % Math.max(1, distractors.length))).slice(0, 3);
+    wrong.splice(question % (wrong.length + 1), 0, card.back);
+    return wrong;
+  }, [question, pool, card, training]);
+  function record(correct: boolean, cards: string[], error?: NonNullable<GameState["errors"]>[number]) {
+    cards.forEach(id => seen.add(id));
+    const {correct: passed, answered} = state.study_summary ?? {correct:0,answered:0};
+    return {
+      study_summary: {correct: passed + Number(correct), answered: answered + 1, cards: seen.size},
+      mistakes: state.mistakes + Number(!correct),
+      errors: error ? [...(state.errors ?? []), error] : state.errors,
+      signal: correct ? "correct" as const : "wrong" as const,
+    };
+  }
+  function saveResult() {
+    if (saving.current || resultSaved) return;
+    saving.current = true;
+    setFailedSave(false);
+    void finish(state).then(ok => {
+      setResultSaved(ok);
+      setFailedSave(!ok);
+    }, () => setFailedSave(true)).finally(() => { saving.current = false; });
+  }
   function close(value:GameState) {return {...value,phase:"done" as const,running:false,status:"closed"};}
   useEffect(()=>{
-    if(mode!=="orbit"||state.phase==="done") return;
+    if(mode!=="orbit"||training||state.phase==="done") return;
     const timer=setInterval(()=>{
-      if(performance.now()-clock.current>=60000) setState(current=>close(current));
+      if(performance.now()-clock.current>=ORBIT_DURATION) setState(current=>close(current));
     },250);
     return ()=>clearInterval(timer);
-  },[mode,state.phase]);
+  },[mode,state.phase,training]);
+  useEffect(() => {
+    if (!training || state.phase === "done" || !queue.length) return;
+    void saveOrbitTraining(pack.id, { state, question, queue, paceStartedAt: paceStartedAt.current, nextPace: nextPace.current })
+      .then(value => { update(value); setFailedCheckpoint(false); }, () => setFailedCheckpoint(true));
+  }, [training, state, question, queue, pack.id, update]);
   useEffect(()=>{
     if(state.phase!=="done"||saved.current) return;
     saved.current=true;
-    void finish(state.points).catch(error=>{saved.current=false;setFault(String(error));});
-  },[state.phase,state.points,finish]);
-  const send: GemSend = async (action, values={}, present) => {
-    if(state.phase==="done") return;
+    saveResult();
+  },[state,finish]);
+  const send: GameSend = async (action, values={}, present) => {
+    if(state.phase==="done" || state.paused) return;
     const args=values as Record<string,number>;
-    if(action==="pair"&&state.tiles) {
+    if(action==="next" && mode==="pairs" && state.phase==="feedback") {
+      setState({...state,phase:"play",feedback:undefined});
+    } else if(action==="pair"&&state.tiles&&state.phase==="play") {
       const {first,second}=args;
       if(!state.tiles[first]||!state.tiles[second]||first===second) return;
-      const correct=ids.current[first]===ids.current[second]&&state.tiles[first]?.side!==state.tiles[second]?.side;
+      const card = pool[ids.current[first]], other = pool[ids.current[second]];
+      const firstTile = state.tiles[first], secondTile = state.tiles[second];
+      const correct=card.id===other.id&&firstTile.side!==secondTile.side;
       const tiles=state.tiles.map((tile,i)=>correct&&(i===first||i===second)?null:tile);
-      const next={...state,tiles,points:state.points+Number(correct),mistakes:state.mistakes+Number(!correct),
-        signal:correct?"correct" as const:"wrong" as const};
+      const error = correct ? undefined : {prompt:firstTile.label,given:secondTile.label,
+        expected:firstTile.side === "prompt" ? card.back : card.front,explanation:card.options?.explanation ?? ""};
+      const next:GameState={...state,...record(correct,[card.id,other.id],error),tiles,points:state.points+Number(correct),
+        penalties:state.penalties+Number(!correct), ...(error && pairTraining ? {phase:"feedback",feedback:{...error,correct_target:null}} : {})};
       setState(tiles.every(tile=>tile===null)?close(next):next);
-    } else if(action==="place"&&state.board&&state.pieces) {
+    } else if (action === "block_hint" && state.daily) {
+      setState({ ...state, daily: { ...state.daily, assisted: true } });
+      await present?.({signal:null});
+    } else if (action === "retry_challenge" && state.challenge?.failed) {
+      const { number, startPoints } = state.challenge;
+      const puzzle = state.daily ? { ...dailyBlockPuzzle(state.daily.day), daily: state.daily } :
+        newBlockChallenge(number - 1, startPoints);
+      setState({ ...state, ...puzzle, points: startPoints, lines: 0,
+        signal: null, revision: state.revision + 1 });
+    } else if(action==="place"&&state.phase==="play"&&state.board&&state.pieces&&!state.challenge?.failed) {
       const piece=state.pieces[args.piece];
       if(!piece) return;
-      const spots=cells(state.board,piece,args.cell);
-      if(!spots.length) return;
-      const board=[...state.board], pieces=[...state.pieces];
-      spots.forEach(index=>{board[index]=figures.indexOf(piece)%5+1;});
-      const full=lines.filter(line=>line.every(index=>board[index]));
-      full.flat().forEach(index=>{board[index]=0;});
+      const placement=blockPlacement(state.board,piece,cellAnchor(args.cell));
+      if(!placement.valid) {
+        await present?.({signal:"invalid"});
+        return;
+      }
+      const board = boardAfterPlacement(state.board, piece, placement);
+      const pieces = [...state.pieces];
       pieces[args.piece]=null;
-      const next={...state,board,pieces,points:state.points+spots.length+full.length*10};
-      if(!pieces.some(Boolean)) setState({...next,phase:"question"});
-      else setState(pieces.some(item=>item&&indexes.some(index=>cells(board,item,index).length))?next:close(next));
-    } else if(action==="swap"&&state.board&&nearby(args.first,args.second)) {
-      let board=swap(state.board,args.first,args.second), removed=matches(board);
+      const next={...state,block_history:[...(state.block_history??[]),{board:state.board,pieces:state.pieces,piece:args.piece,cell:args.cell,after:board}].slice(-3),board,pieces,revision:state.revision+1,lines:placement.lines,points:state.points+piece.length+placement.lines*10};
+      await present?.({signal:"placed"});
+      const fits = canPlaceBlock(board, pieces);
+      if (state.challenge) {
+        const cleared = state.challenge.cleared + placement.lines;
+        const passed = cleared >= state.challenge.goal;
+        setState({ ...next, phase: passed ? "question" : "play",
+          challenge: { ...state.challenge, cleared, failed: !passed && !fits } });
+      } else if (!pieces.some(Boolean)) setState({ ...next, phase: "question" });
+      else setState(fits ? next : close(next));
+    } else if(action==="swap"&&state.board&&gemNeighbors(args.first,args.second)) {
+      let board=gemSwap(state.board,args.first,args.second), removed=gemSwapMatches(state.board,args.first,args.second);
       if(!removed.size) {
         await present?.({signal:"invalid"});
         setState({...state,signal:"invalid"});
@@ -150,22 +253,81 @@ export function OfflineGame({pack,mode,finish,t}: {pack:Pack;mode:Game;finish:(p
           const refill=Array.from({length:8-keep.length},()=>color()+(++spawned.current%5===0?5:0));
           [...refill,...keep].forEach((value,i)=>{board[column[i]]=value;});
         }
-        removed=matches(board);
+        removed=gemMatches(board);
       }
-      const shuffled=!available(board);
+      const shuffled=!gemHint(board);
       if(shuffled) board=gems();
       const moves=(state.moves??0)-1;
-      const next={...state,board,moves,points:state.points+earned,signal:"cascade" as const,cascades,shuffled};
+      const next={...state,board,moves,revision:state.revision+1,points:state.points+earned,signal:"cascade" as const,cascades,shuffled};
       await present?.({signal:"cascade",gem_steps:steps});
       setState(pending.current?{...next,phase:"question"}:moves===0?close(next):next);
-    } else if(action==="pick"||action==="answer") {
-      const correct=options[args.target]===pool[question%pool.length]?.back;
-      const next={...state,mistakes:state.mistakes+Number(!correct),signal:correct?"correct" as const:"wrong" as const};
-      setQuestion(question+1);
-      if(mode==="orbit") setState({...next,points:Math.max(0,next.points+(correct?100:-25))});
-      if(mode==="blocks"&&correct) setState({...next,phase:"play",pieces:nextPieces()});
-      if(mode==="blocks"&&!correct) setState(next);
+    } else if (mode === "blocks" && action === "next" && state.phase === "feedback") {
+      setQuestion(question + 1);
+      setState({ ...state, phase: "question", feedback: undefined });
+    } else if (mode === "blocks" && action === "answer" && state.phase === "question" && state.board) {
+      const given = options[args.target];
+      if (given !== card.back) {
+        const error = { card: card.id, prompt: card.front, given: given ?? "", expected: card.back,
+          explanation: card.options?.explanation ?? "" };
+        setState({ ...state, ...record(false,[card.id],error), phase: "feedback",
+          feedback: { ...error, correct_target: options.indexOf(card.back) } });
+        return;
+      }
+      setQuestion(question + 1);
+      const answered = { ...state, ...record(true,[card.id]), phase: "play" as const, lines: 0 };
+      if (state.challenge) {
+        const { number, total } = state.challenge;
+        setState(number === total ? close(answered) : { ...answered, ...newBlockChallenge(number, state.points) });
+        return;
+      }
+      const pieces = drawBlocks(state.board, blockMode);
+      const next = { ...answered, pieces };
+      setState(canPlaceBlock(state.board, pieces) ? next : close(next));
+    } else if (training && action === "next" && state.phase === "feedback") {
+      paceStartedAt.current = Date.now();
+      const next = { ...state, pace: nextPace.current ?? state.pace, pace_elapsed_ms: 0, feedback: undefined, phase: "play" as const };
+      nextPace.current = undefined;
+      setQuestion(question + 1);
+      setState(question + 1 >= queue.length ? close(next) : next);
+    } else if ((mode === "orbit" && action === "pick" && state.phase === "play") ||
+               (mode === "gems" && action === "answer" && state.phase === "question")) {
+      const given = options[args.target];
+      const correct=given===card.back;
+      const error = correct ? undefined : {card:card.id,prompt:card.front,given:given ?? "",
+        expected:card.back,explanation:card.options?.explanation ?? ""};
+      const next={...state,...record(correct,[card.id],error)};
+      if(mode==="orbit") {
+        const streak = correct ? (state.orbit?.streak ?? 0) + 1 : 0;
+        const points = Math.max(0,next.points+(correct?100:-25));
+        const updated = {...next,points,orbit:{correct:next.study_summary.correct,streak,
+          best:Math.max(streak,state.orbit?.best ?? 0),delta:points-state.points}};
+        if (training) {
+          const entry = queue[question];
+          updated.training_done = (state.training_done ?? 0) + Number(!entry.retry);
+          if (state.pace) {
+            if (!entry.retry) {
+              const adjusted = adjustOrbitPace(state.pace, correct);
+              if (correct) updated.pace = adjusted;
+              else nextPace.current = adjusted;
+            }
+            updated.pace_elapsed_ms = correct ? 0 : Math.max(0, Date.now() - paceStartedAt.current);
+            if (correct) paceStartedAt.current = Date.now();
+          }
+          if (error) {
+            if (!entry.retry) {
+              const nextQueue = [...queue];
+              nextQueue.splice(question + 3, 0, { ...entry, retry: true });
+              setQueue(nextQueue);
+            }
+            setState({ ...updated, phase: "feedback", feedback: { ...error, correct_target: options.indexOf(card.back) } });
+            return;
+          }
+        }
+        setQuestion(question+1);
+        setState(training && question + 1 >= queue.length ? close(updated) : updated);
+      }
       if(mode==="gems") {
+        setQuestion(question+1);
         pending.current--;
         const moves=(state.moves??0)+(correct?2:0);
         const moved={...next,moves};
@@ -173,13 +335,37 @@ export function OfflineGame({pack,mode,finish,t}: {pack:Pack;mode:Game;finish:(p
       }
     }
   };
-  if(pool.length<2) return <p>{t("Za mało kart do gry.", "Too few cards for this game.")}</p>;
-  const display={...state,question:{number:question,prompt:pool[question%pool.length].front,options}};
+  if(pool.length<2 || mode === "pairs" && (state.settings.pairs ?? 0) < 2)
+    return <p>{t("Za mało rozróżnialnych kart do gry.", "Too few distinguishable cards for this game.")}</p>;
+  const display={...state,question:{number:question,prompt:card.front,options}};
   return <section className={mode==="gems" ? "offline-gem-game" : "panel"}>
-    {(mode!=="gems" || state.phase==="done") &&
+    {mode === "orbit" && <OrbitHud state={{ ...display, pace_elapsed_ms: state.phase === "play" && !state.paused
+      ? Math.max(0, Date.now() - paceStartedAt.current) : state.pace_elapsed_ms }} t={t}
+      hideTime={hideTime} reduceMotion={reduceMotion || window.matchMedia("(prefers-reduced-motion: reduce)").matches} />}
+    {mode !== "orbit" && (mode!=="gems" || state.phase==="done") &&
       <p>{state.points} {t("pkt", "pts")}{state.moves!==null && " · "+state.moves+" "+t("ruchów","moves")}</p>}
-    {state.phase==="done" ? <p role="status">{t("Koniec gry", "Game over")}</p>
-      : <SharedGame state={display} t={t} locked={false} send={send} />}
-    {fault && <p role="alert">{fault}</p>}
+    {state.phase==="done" ? <>
+      <p role="status">{state.daily ? t("Plansza dnia rozwiązana.", "Daily puzzle solved.") :
+        state.challenge ? t("Wszystkie wyzwania ukończone.", "All challenges completed.") : mode === "blocks"
+        ? t("Koniec gry. Żadna z pozostałych figur nie mieści się na planszy.", "Game over. None of the remaining pieces fit on the board.")
+        : t("Koniec gry", "Game over")}</p>
+      {mode === "blocks" && <BlockResult result={state} t={t} />}
+      <GameStudyResult result={state} pairs={mode === "pairs"} t={t} />
+      <div className="form-actions">
+        <button type="button" onClick={restart} disabled={!resultSaved}>{t("Zagraj ponownie", "Play again")}</button>
+        {failedSave && <button type="button" onClick={saveResult}>{t("Ponów zapis wyniku", "Retry saving the result")}</button>}
+      </div>
+    </>
+      : <>
+        {training && <button type="button" onClick={() => {
+          if (state.pace && state.phase === "play" && state.paused) paceStartedAt.current = Date.now() - (state.pace_elapsed_ms ?? 0);
+          setState({ ...state, paused: !state.paused, pace_elapsed_ms: state.phase === "play" && !state.paused
+            ? Math.max(0, Date.now() - paceStartedAt.current) : state.pace_elapsed_ms });
+        }}>
+          {state.paused ? t("Wznów", "Resume") : t("Pauza", "Pause")}
+        </button>}
+        {!state.paused && <SharedGame state={display} t={t} locked={false} send={send} />}
+        {failedCheckpoint && <p role="alert">{t("Nie udało się zapisać wznowienia treningu.", "Could not save practice progress.")}</p>}
+      </>}
   </section>;
 }

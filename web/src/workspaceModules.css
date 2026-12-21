@@ -1,0 +1,27 @@
+.document-fragments { display: grid; gap: .3rem; margin-block: .85rem; max-inline-size: 24rem; }
+.document-review { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: .75rem; align-items: start; }
+.document-review > * { min-inline-size: 0; }
+.document-page-image { display: block; width: 100%; background: #fff; border: 1px solid var(--line); }
+.document-audio { width: 100%; }
+.document-options { min-inline-size: 0; border: 0; padding: 0; }
+.room-guest { width: min(100% - 2rem, 55rem); margin: clamp(24px, 6vw, 72px) auto; }
+.room-guest .panel, .room-scores { overflow-wrap: anywhere; }
+.studio-columns { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 15rem), 1fr)); gap: .75rem; }
+.studio-options { min-inline-size: 0; }
+.studio-job, .studio-answer { padding-block: .75rem; border-block-end: 1px solid var(--line); overflow-wrap: anywhere; }
+.studio-citations { padding-inline-start: 1.25rem; }
+.studio-citations blockquote { margin: .25rem 0 .75rem; padding-inline-start: .6rem; border-inline-start: 2px solid var(--line); }
+.study-card-list li[aria-current="true"] { border-inline-start: .25rem solid currentColor; padding-inline-start: .5rem; }
+.document-text { white-space: pre-wrap; overflow-wrap: anywhere; max-block-size: 28rem; overflow: auto; margin: 0; }
+.document-cards { margin-top: 1rem; }
+@media (max-width: 760px) {
+  .document-review { grid-template-columns: 1fr; }
+}
+@media (max-width: 560px) {
+  .game-pairs { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .orbit-targets { gap: .95rem 1.1rem; padding: .6rem; }
+}
+.document-timestamps {max-height:12rem;overflow:auto;display:flex;flex-direction:column;gap:.3rem;}
+.document-timestamps button[aria-current=true] {outline:2px solid currentColor;font-weight:700;}
+
+.document-timestamps .transcript-line { display:block; white-space: pre-wrap; text-align:start; font-weight:normal; }

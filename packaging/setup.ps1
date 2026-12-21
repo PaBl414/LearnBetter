@@ -27,4 +27,16 @@ if ($LASTEXITCODE -ne 0) { throw "Nie udało się utworzyć środowiska." }
 if ($LASTEXITCODE -ne 0) { throw "Instalacja przypiętych pakietów nie powiodła się." }
 & $runtimePython -m pip --disable-pip-version-check check
 if ($LASTEXITCODE -ne 0) { throw "Zainstalowane pakiety mają niezgodne zależności." }
-Write-Output "Gotowe. Uruchom .\packaging\start.ps1."
+Push-Location -LiteralPath $root
+try {
+    & $runtimePython -X utf8 -m server.diagnostics
+    if ($LASTEXITCODE -ne 0) { throw "SQLCipher nie przeszedł diagnostyki." }
+}
+finally { Pop-Location }
+$npm = Get-Command npm.cmd -ErrorAction SilentlyContinue
+if (!$npm) { throw "Zainstaluj Node.js 22.12 lub nowszy wraz z npm." }
+& $npm.Source --prefix (Join-Path $root "web") ci
+if ($LASTEXITCODE -ne 0) { throw "Instalacja zależności frontendu nie powiodła się." }
+& $npm.Source --prefix (Join-Path $root "web") run build
+if ($LASTEXITCODE -ne 0) { throw "Kompilacja frontendu nie powiodła się." }
+Write-Output "Gotowe. Uruchom py -3.12 desktop/launch.py."

@@ -11,6 +11,7 @@ from server.assessment import Model
 from server.catalog_routes import handled
 from server.library_routes import Command
 from server.room_routes import AnswerValue
+from server.private_media import media_response
 
 
 class Download(Command):
@@ -29,10 +30,13 @@ class Event(Model):
     kind: Literal["answer", "rating", "draft", "game"]
     card: UUID | None = None
     rating: Annotated[int, Field(ge=1, le=4)] | None = None
+    answer_side: Literal["front", "back"] | None = None
     question: Annotated[str, Field(max_length=40)] | None = None
     answer: AnswerValue | None = None
     draft: EditDraft | None = None
     game: Literal["pairs", "orbit", "blocks", "gems"] | None = None
+    block_mode: Literal["classic", "gentle", "challenges", "daily"] | None = None
+    orbit_mode: Literal["training"] | None = None
     points: Annotated[int, Field(ge=0)] | None = None
 
     @model_validator(mode="after")
@@ -53,6 +57,18 @@ class Resolve(Model):
 
 
 def add_offline(app, engine, device, root):
+    def owner(request):
+        account = device(request, edit=True)["account_id"]
+        if not engine.private:
+            return account
+        if not request.client or not (request.url.hostname in {"localhost", "127.0.0.1", "::1"} or request.url.scheme == "https"):
+            raise HTTPException(403, "Pakiety offline wymagają bezpiecznego kontekstu, np. localhost.")
+        try:
+            installation = UUID(request.headers.get("X-LernBetter-Offline-Device", ""))
+        except ValueError as error:
+            raise HTTPException(403, "Najpierw odblokuj magazyn offline na tym urządzeniu.") from error
+        return account + ":" + str(installation)
+
     @app.get("/offline")
     def shell():
         return FileResponse(root / "web/dist/index.html")
@@ -78,28 +94,29 @@ def add_offline(app, engine, device, root):
 
     @app.post("/api/v1/offline")
     def download(request: Request, body: Download):
-        return handled(engine.download, device(request, edit=True)["id"], body.envelope(), str(body.material))
+        return handled(engine.download, owner(request), body.envelope(), str(body.material))
 
     @app.get("/api/v1/offline/{ident}")
     def bundle(request: Request, ident: UUID):
-        return handled(engine.descriptor, device(request, edit=True)["id"], str(ident))
+        return handled(engine.descriptor, owner(request), str(ident))
 
     @app.get("/api/v1/offline/{ident}/check")
     def handshake(request: Request, ident: UUID):
-        return handled(engine.handshake, device(request, edit=True)["id"], str(ident))
+        return handled(engine.handshake, owner(request), str(ident))
 
     @app.post("/api/v1/offline/{ident}/sync")
     def sync(request: Request, ident: UUID, body: Sync):
-        return handled(engine.sync, device(request, edit=True)["id"], str(ident), str(body.generation),
-                       [item.model_dump(mode="json") for item in body.events])
+        return handled(engine.sync, owner(request), str(ident), str(body.generation),
+                       [item.model_dump(mode="json", exclude={key for key in ("orbit_mode", "answer_side") if getattr(item, key) is None})
+                        for item in body.events])
 
     @app.post("/api/v1/offline/{ident}/resolve/{event}")
     def resolve(request: Request, ident: UUID, event: UUID, body: Resolve):
-        return handled(engine.resolve, device(request, edit=True)["id"], str(ident), str(event), body.decision)
+        return handled(engine.resolve, owner(request), str(ident), str(event), body.decision)
 
     @app.get("/api/v1/offline/{ident}/media/{key}")
     def media(request: Request, ident: UUID, key: Annotated[str, StringConstraints(pattern=r"^[0-9a-f]{64}$")]):
-        path = handled(engine.attachment, device(request, edit=True)["id"], str(ident), key)
+        path = handled(engine.attachment, owner(request), str(ident), key)
         if not path.is_file():
             raise HTTPException(404)
-        return FileResponse(path, media_type="application/octet-stream")
+        return media_response(path, media_type="application/octet-stream")

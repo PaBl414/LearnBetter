@@ -12,9 +12,11 @@ from server.exercises import Exercises
 from server.flashcards import Flashcards
 from server.goals import Goals, make_plan, reminder_at
 from server.learning import Learning
-from server.library import Library
+from server.library import Conflict, Library, encode
 from server.progress import ProgressReport
 from server.progress_resets import Resets
+from server.review_scheduler import schedule
+from server.study_coach import agenda, mistakes, review_status, snooze
 
 
 class ProgressTests(unittest.TestCase):
@@ -49,6 +51,157 @@ class ProgressTests(unittest.TestCase):
     def term(self, direction="both"):
         report = self.report.view({"set_id": self.deck}, direction)
         return next(card for card in report["cards"] if card["id"] == self.card)
+
+    def test_agenda_skips_day_off_and_mistake_recovery_counts_sessions(self):
+        goal = {"title": "Day off", "filters": {"set_id": self.deck}, "direction": "front",
+                "deadline": "2026-12-07", "weekdays": [0], "minutes": 20, "reminder": False}
+        self.goals.save("a", self.command(), None, goal)
+        self.goals.save("a", self.command(), None, goal | {"title": "Today", "weekdays": [0, 4], "direction": "back"})
+        with database(self.library.path) as db:
+            today = agenda(db, self.now, self.goals)["goal"]
+            self.assertEqual((today["title"], today["direction"]), ("Today", "back"))
+            self.assertGreater(today["today_planned"], today["today_completed"])
+        self.practice(answer="incorrect")
+        self.now += timedelta(minutes=1)
+        self.practice()
+        with database(self.library.path) as db:
+            self.assertEqual(mistakes(db, self.now, listing="errors", status="open")["items"][0]["recovery"], 1)
+        self.now += timedelta(minutes=1)
+        self.practice()
+        with database(self.library.path) as db:
+            self.assertEqual(mistakes(db, self.now, listing="errors", status="fixed")["items"][0]["recovery"], 2)
+
+    def test_week_preview_readiness_and_card_history(self):
+        from server.study_coach import card_history
+        goal = {"title":"Test","filters":{"set_id":self.deck},"direction":"both","deadline":"2026-12-10",
+                "weekdays":[0,1,2,3,4],"days_off":[],"minutes":20,"reminder":False}
+        preview = self.goals.preview(goal)["after"]
+        saved = self.goals.save("a",self.command(),None,goal)
+        self.assertEqual(preview,self.goals.preview(goal,saved["id"])["after"])
+        week=self.goals.week()
+        self.assertEqual(len({day["day"] for day in week}),7)
+        readiness=self.goals.readiness(saved["id"])
+        self.assertEqual(readiness["missing"],2*len(self.library.material(self.deck)["cards"]))
+        self.practice(answer="incorrect")
+        readiness=self.goals.readiness(saved["id"])
+        self.assertEqual(readiness["errors"],1)
+        with database(self.library.path) as db:
+            history=card_history(db,self.card,1)
+            self.assertEqual(history["total"],1)
+            self.assertFalse(history["items"][0]["correct"])
+        from server.progress_routes import profile_options
+        profile=profile_options("exam",{"direction":"front","count":8,"seed":3,"filters":{"set_id":self.deck}})
+        self.assertEqual(profile["count"],8)
+        self.assertNotIn("filters",profile)
+        self.assertNotIn("seed",profile)
+
+    def test_daily_agenda_and_review_preferences_preserve_existing_schedule(self):
+        instant = datetime(2026, 10, 25, 22, 59, tzinfo=timezone.utc)
+        flashcards = Flashcards(self.library, clock=lambda: instant)
+        state = schedule(self.card, None, 3, instant - timedelta(days=2))
+        memory = {"state_json": encode(state), "due_at": instant.isoformat(),
+                  "introduced_at": (instant - timedelta(days=2)).isoformat(), "algorithm": "test"}
+        with database(self.library.path, write=True) as db:
+            Flashcards.save_memory(db, self.card, 1, memory)
+            self.assertEqual(agenda(db, instant)["today"], "2026-10-25")
+            self.assertEqual(agenda(db, instant + timedelta(minutes=1))["today"], "2026-10-26")
+            self.assertEqual(agenda(db, instant)["due"], flashcards.due_count(db, instant))
+        flashcards.configure("a", self.command(), {"timezone": "Europe/Warsaw", "daily_limit": 20, "retention": 95})
+        with database(self.library.path) as db:
+            self.assertEqual(flashcards.settings(db)["retention"], 95)
+            self.assertEqual(db.execute("SELECT due_at FROM flashcard_schedule").fetchone()[0], memory["due_at"])
+        self.assertEqual(set(flashcards.workload()["reviews"]), {85, 90, 95})
+        started = flashcards.start("a", self.command(), dict(mode="browse", set_id=None, origin=None, replace=None,
+                                   selected=[self.card], answer_side="back", seed=1))["id"]
+        self.assertNotIn("back", flashcards.view(started, "a")["card"])
+        with database(self.library.path) as db:
+            self.assertEqual(agenda(db, instant)["pending"]["id"], started)
+            self.assertEqual(db.execute("SELECT due_at FROM flashcard_schedule").fetchone()[0], memory["due_at"])
+
+    def test_confusion_round_and_catalog_review_status(self):
+        cards = self.library.material(self.deck)["cards"]
+        first, second = cards[:2]
+        self.practice(answer=second["front"])
+        with database(self.library.path) as db:
+            self.assertEqual(mistakes(db, self.now)["confusion_pairs"], [])
+        self.now += timedelta(minutes=1)
+        self.practice(answer=second["front"])
+        with database(self.library.path, write=True) as db:
+            pair, = mistakes(db, self.now)["confusion_pairs"]
+            self.assertEqual(pair["count"], 2)
+            self.assertEqual({card["id"] for card in pair["cards"]}, {first["id"], second["id"]})
+            memory = schedule(first["id"], None, 3, self.now - timedelta(days=2))
+            Flashcards.save_memory(db, first["id"], 1, {
+                "state_json": encode(memory), "due_at": self.now.isoformat(),
+                "introduced_at": self.now.isoformat(), "algorithm": "test",
+            })
+            item = {"id": self.deck, "kind": "set"}
+            review_status(db, [item], self.now)
+            self.assertEqual(item["due_count"], Flashcards.due_count(db, self.now))
+            self.assertEqual(item["last_studied_at"], self.now.isoformat())
+        refs = [{"id": card["id"], "revision": card["revision"]} for card in pair["cards"]]
+        operation = self.command()
+        result = self.exercises.start_confusion("a", operation, self.deck, "front", refs)
+        self.assertEqual(self.exercises.start_confusion("a", operation, self.deck, "front", refs), result)
+        ident = result["id"]
+        with database(self.library.path) as db:
+            _, snapshot = self.exercises.load(db, ident)
+        for question in snapshot["questions"]:
+            current = self.exercises.view(ident, "a")
+            self.assertEqual(current["question"]["choices"], question["choices"])
+            state = self.exercises.submit(ident, question["id"], "a", self.command(current["revision"]), question["key"])
+        self.assertTrue(state["closed"])
+        self.assertEqual(state["summary"]["points"], 4)
+        self.now += timedelta(minutes=1)
+        self.practice()
+        self.card = second["id"]
+        self.practice()
+        with database(self.library.path) as db:
+            self.assertEqual(mistakes(db, self.now)["confusion_pairs"], [])
+
+    def test_combined_mistakes_snooze_and_correction_undo(self):
+        for _ in range(3):
+            attempt = self.practice(answer="wrong")
+        with database(self.library.path) as db:
+            self.assertEqual(mistakes(db, self.now)["difficult"], [])
+        self.now += timedelta(days=1)
+        game = {"settings": {"game": "blocks", "direction": "front"}, "state": {"study": [
+            {"card": self.card, "version": 1, "at": self.now.isoformat(), "correct": False, "model": "term", "given": "wrong"}
+        ]}}
+        with database(self.library.path, write=True) as db:
+            db.execute("""INSERT INTO session(id,material_id,subject_id,mode,status,snapshot_json,leading_device,started_at)
+                VALUES(?,?,'owner','game','closed',?,'a',?)""", (str(uuid4()), self.deck, encode(game), self.now.isoformat()))
+            evidence = mistakes(db, self.now)
+            self.assertEqual(len(evidence["items"]), 1)
+            self.assertEqual(evidence["difficult"][0]["sources"], ["blocks", "questions"])
+        snooze(self.library, "a", self.command(), self.card, "front", 1)
+        with database(self.library.path) as db:
+            self.assertEqual(mistakes(db, self.now)["difficult"], [])
+        ident, item = attempt["id"], attempt["results"][0]["id"]
+        corrected = self.exercises.correct(ident, item, "a", self.command(attempt["revision"]), True, [], False)
+        self.assertEqual(self.term()["errors"], 2)
+        command = self.command(corrected["revision"])
+        result = self.exercises.correct(ident, item, "a", command, None, [], False, undo=True)
+        self.assertEqual(result, self.exercises.correct(ident, item, "a", command, None, [], False, undo=True))
+        self.assertEqual(self.term()["errors"], 3)
+
+    def test_reset_undo_is_scoped_and_rejects_later_grading(self):
+        self.practice()
+        self.practice()
+        selected = {"kind": "path", "session": None, "filters": {"set_id": self.deck}}
+        self.resets.apply("a", self.command(), selected, self.resets.preview(selected)["token"])
+        point = self.resets.undo_points()[0]["id"]
+        token = self.resets.undo_preview(point)["token"]
+        with database(self.library.path, write=True) as db:
+            db.execute("UPDATE card SET front='New content' WHERE id=?", (self.card,))
+        self.resets.undo("a", self.command(), point, token)
+        self.assertEqual(self.term("front")["state"], "known")
+        self.assertEqual(self.library.material(self.deck)["cards"][0]["front"], "New content")
+        self.resets.apply("a", self.command(), selected, self.resets.preview(selected)["token"])
+        point = self.resets.undo_points()[0]["id"]
+        self.practice()
+        with self.assertRaises(Conflict):
+            self.resets.undo_preview(point)
 
     def test_two_directions_and_corrections_rebuild_from_history(self):
         self.assertEqual(self.term()["state"], "new")

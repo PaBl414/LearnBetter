@@ -6,7 +6,6 @@ from typing import Annotated, Literal
 from uuid import UUID
 
 from fastapi import HTTPException, Request
-from fastapi.responses import FileResponse
 from pydantic import Field, model_validator
 
 from server.private_media import media_response
@@ -28,6 +27,7 @@ class Options(Model):
     direction: Literal["front", "back", "both"] = "front"
     types: Annotated[list[Kind], Field(min_length=1, max_length=9)] = Field(default_factory=lambda: ["choice", "written"])
     deadline: date | None = None
+    retry_later: bool = False
 
     @model_validator(mode="after")
     def valid_options(self):
@@ -42,6 +42,7 @@ class Settings(Model):
     mode: Literal["learn", "write", "dictation"]
     filters: Filters = Field(default_factory=Filters)
     options: Options = Field(default_factory=Options)
+    minutes: Literal[5, 10, 20] | None = None
     seed: Annotated[int, Field(ge=0, le=2147483647)] = 42
 
 
@@ -50,7 +51,8 @@ class Start(Command):
 
 
 class SimpleAction(Model):
-    action: Literal["resume", "pause", "correct", "defer", "next"]
+    action: Literal["resume", "pause", "correct", "defer", "next", "extend", "finish"]
+    active_ms: Annotated[int, Field(ge=0, le=1200000)] = 0
 
 
 class HintAction(Model):
@@ -62,6 +64,7 @@ class AnswerAction(Model):
     action: Literal["answer"]
     question_id: Token
     answer: Answer
+    active_ms: Annotated[int, Field(ge=0, le=1200000)] = 0
 
 
 class CopyAction(Model):
@@ -81,6 +84,14 @@ class Change(Command):
 def add_learning(app, library, device):
     engine = Learning(library)
 
+    @app.get("/api/v1/learning/estimates")
+    def estimates(request: Request):
+        device(request)
+        from server.database import database
+        from server.study_coach import estimates as calculate
+        with database(library.path, snapshot=True) as db:
+            return calculate(db)
+
     @app.get("/api/v1/learning")
     def recent(request: Request):
         device(request)
@@ -88,7 +99,7 @@ def add_learning(app, library, device):
 
     @app.post("/api/v1/learning")
     def start(request: Request, body: Start):
-        actor = device(request)["id"]
+        actor = device(request)["account_id"]
         return handled(engine.new, actor, body.envelope(), body.settings.model_dump(mode="json"))
 
     @app.get("/api/v1/learning/{ident}")
@@ -98,14 +109,15 @@ def add_learning(app, library, device):
 
     @app.post("/api/v1/learning/{ident}/action")
     def change(request: Request, ident: UUID, body: Change):
-        actor = device(request)["id"]
+        actor = device(request)["account_id"]
         return handled(engine.change, str(ident), actor, body.envelope(), body.operation.model_dump(mode="json"))
 
     @app.get("/api/v1/learning/{ident}/audio/{token}")
     def audio(request: Request, ident: UUID, token: Token):
-        device(request)
+        grant = device(request)
+        preferences = library.preferences(grant["session_id"], grant["account_id"])
         try:
-            path, mime = engine.audio(str(ident), token)
+            path, mime = engine.audio(str(ident), token, preferences["global"] | preferences["local"])
         except Missing as error:
             raise HTTPException(404, str(error)) from error
         except (OSError, SubprocessError, ValueError) as error:

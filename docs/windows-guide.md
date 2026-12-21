@@ -1,27 +1,20 @@
 # LernBetter na Windows
 
-## Start i pierwsze parowanie
+## Pierwsze uruchomienie
 
-1. Rozpakuj pełną paczkę Windows x64. Kliknij **Uruchom.cmd**, aby pracować przenośnie z katalogiem `Dane`. Kliknij **Zainstaluj.cmd**, aby zainstalować aplikację. W zainstalowanym folderze otwieraj **LernBetter.cmd**.
-2. Na komputerze użyj przycisku **Otwórz LernBetter**. Dla telefonu wybierz adres karty LAN i kliknij **Zastosuj adres**. Telefon i komputer muszą należeć do tej samej sieci lokalnej.
-3. Przez **Zapisz certyfikat CA** wyeksportuj publiczny certyfikat. Porównaj jego SHA-256 z odciskiem z panelu. Możesz użyć `certutil -hashfile LernBetter-CA.cer SHA256`.
-4. Zaufaj temu CA na wybranym urządzeniu. Na Windows dodaj go do **Zaufanych głównych urzędów certyfikacji** bieżącego użytkownika. Na Androidzie użyj opcji instalacji **certyfikatu CA**. Na iOS zainstaluj profil i włącz zaufanie TLS do tego certyfikatu w ustawieniach zaufania.
-5. Otwórz adres lub zeskanuj QR. Zgłoś urządzenie, porównaj sześć cyfr i zatwierdź dostęp w panelu. **Nauka i edycja** pozwala między innymi zmieniać i pobierać zestawy offline.
+1. Ze źródeł zainstaluj Python 3.12 x64 z Tcl/Tk oraz Node.js 22.12 lub nowszy. W głównym folderze uruchom `py -3.12 desktop/launch.py` i wybierz **Przygotuj i uruchom**. Z gotowej paczki Windows uruchom **LernBetter.cmd**.
+2. Na komputerze z serwerem kliknij **Otwórz LernBetter**. Domyślna konfiguracja lokalna otwiera `http://127.0.0.1:8443`. Na telefonie w tej samej sieci wybierz w panelu interfejs LAN, kliknij **Zastosuj adres**, a potem zeskanuj nowy kod QR lub otwórz skopiowany adres.
+3. Na stronie wybierz **Utwórz konto** lub **Zaloguj się**. Użyj hasła przeznaczonego dla LernBetter, ponieważ HTTP przesyła dane bez szyfrowania. W panelu można zmienić port. Adres i QR uwzględnią nowy port.
 
-## Cofnięcie dostępu i usunięcie CA
+## Diagnostyka
 
-W panelu zaznacz urządzenie i kliknij **Cofnij dostęp**. Aby usunąć zaufanie, odszukaj certyfikat LernBetter zgodny z odciskiem z panelu. Na Windows otwórz `certmgr.msc` i usuń ten certyfikat z magazynu bieżącego użytkownika. Na Androidzie przejdź do certyfikatów użytkownika. Na iOS usuń odpowiedni profil w ustawieniach **VPN i zarządzanie urządzeniem**.
+- **Błąd SSL.** Skopiuj adres z panelu i sprawdź, czy przeglądarka używa `http://` oraz portu widocznego w panelu. Jeśli adres zmienia się na `https://`, sprawdź ustawienia trybu HTTPS dla tej witryny.
+- **Brak sterownika SQLCipher.** W wersji źródłowej ponownie wybierz **Przygotuj i uruchom**. Sprawdź `.venv/setup.log` lub uruchom `.\.venv\Scripts\python.exe -m server.diagnostics`. Przy błędzie klucza zachowaj bazę i powiązany klucz oraz sprawdź możliwość przywrócenia kopii.
 
-[Magazyny Windows](https://learn.microsoft.com/windows-server/identity/ad-cs/inspect-certificates-manage-certificate-stores) · [Certyfikaty Android](https://support.google.com/pixelphone/answer/2844832) · [Zaufanie certyfikatu na iOS](https://support.apple.com/102390)
+## Konta i kopie
 
-## Import własnego zestawu
+W panelu kont można sprawdzić użycie miejsca, zmienić limit, odłączyć urządzenie i usunąć konto po potwierdzeniu. Do przenoszenia kont służą zaszyfrowane kopie `.lbaccounts` i ich klucz odzyskiwania. Aktualne polecenia kopii i aktualizacji opisuje [README](../README.md#kopie-i-aktualizacje).
 
-W bibliotece otwórz **Nowy zestaw**, a w edytorze wybierz import. Wklej po jednej parze pojęcie i definicja w każdym wierszu, rozdzielone tabulatorem, albo wybierz plik CSV, TSV lub LBSET. Sprawdź podgląd rozpoznanych kolumn i popraw sporne wiersze przed zapisaniem. Własne obrazy i audio dołącz w edytorze.
+W bibliotece utwórz zestaw, otwórz edytor i wybierz **Importuj karty**. Wklej pary rozdzielone tabulatorem lub wskaż plik CSV, TSV, TXT, XLSX albo LBSET. Sprawdź podgląd, dodaj karty do szkicu i zapisz zestaw.
 
-## Odzyskiwanie i aktualizacja
-
-W panelu wybierz **Odtwórz kopię**, wskaż plik ZIP lub LBK i potwierdź przełączenie biblioteki. Przy pliku LBK potrzebujesz hasła. Na drugim komputerze sparuj urządzenia od nowa.
-
-Przed aktualizacją zamknij panel. Otwórz **Aktualizuj.cmd** i podaj ścieżkę do podpisanej paczki Windows. Skrypt tworzy kopię przed migracją. Polecenie `Aktualizuj.cmd rollback` wraca do poprzedniego wydania i jego danych. **Odinstaluj.cmd** zachowuje katalog `data`.
-
-[Szczegóły kopii i aktualizacji](stage-19.md) · [Zasady dostępu LAN](stage-02.md)
+Instrukcja parowania należy do [archiwum starszego trybu HTTPS](stage-02.md).

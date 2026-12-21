@@ -78,7 +78,7 @@ def unique(values, normalize):
 
 
 def build(cards, kind, direction, language, mode, diacritics, count, seed, available, *,
-          spoken_languages=None, truth_pool_limit=None, match_limit=6):
+          spoken_languages=None, truth_pool_limit=None, match_limit=6, diagnostics=None, targets=None):
     rng = random.Random(seed)
     candidates, chosen = orientations(cards, direction, language)
     @lru_cache(maxsize=8192)
@@ -122,10 +122,25 @@ def build(cards, kind, direction, language, mode, diacritics, count, seed, avail
         if len(created) >= count:
             break
         card, author = item["card"], item["author"]
+        if targets is not None and card["id"] not in targets:
+            continue
         scope = (item["direction"], item["language"], normalize(item["prompt"]))
         related = relations[scope]
         corrects = correct_answers(scope)
         excluded = {normalize(value) for value in corrects}
+        if diagnostics is not None:
+            def warn(code):
+                diagnostics.add((card["id"], card["material_id"], item["direction"], code))
+            if len({normalize(other["answer"]) for other in related}) > 1:
+                warn("equivalent")
+            authored = [*(author.get("required") or [item["answer"]]),
+                        *(card["options"].get("distractors", []) if item["direction"] == "back" else ())]
+            if len({normalize(value) for value in authored}) < len(authored):
+                warn("duplicate_options")
+            if kind in {"choice", "truth"} and len(list(islice(distractors(scope[:2], card, excluded), 3))) < 3:
+                warn("few_distractors")
+            if kind == "dictation" and (item["answer_media"].get("audio") or {}).get("digest") not in available:
+                warn("missing_audio")
         question = {
             "id": f"q{len(created) + 1}", "type": kind, "direction": item["direction"], "prompt": item["prompt"],
             "language": item["language"], "maximum": 1, "mode": mode, "diacritics": diacritics,

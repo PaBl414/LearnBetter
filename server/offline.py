@@ -4,14 +4,13 @@ from datetime import datetime, timedelta, timezone
 import json
 from uuid import uuid4
 
-from server.backup import media_key
 from server.database import database, now
 from server.exercises import Exercises
 from server.flashcards import Flashcards
 from server.grading import VERSION, evaluate
 from server.library import Conflict, Missing, encode
 from server.questions import build
-from server.review_scheduler import SCHEDULER, VERSION as FSRS, day_bounds, schedule, utc_now
+from server.review_scheduler import algorithm, day_bounds, retention_setting, schedule, scheduler, utc_now
 from server.rooms import media_refs
 
 
@@ -20,6 +19,7 @@ class Offline:
         self.library = library
         self.clock = clock
         self.exercises = Exercises(library)
+        self.private = library.media_secret is not None
 
     @staticmethod
     def generation(db):
@@ -57,7 +57,7 @@ class Offline:
                     raise Conflict("Pakiet offline obsługuje maksymalnie 2000 kart. Podziel zestaw na części.")
                 cards = [{name: row[name] for name in ("id", "front", "back", "knowledge_revision", "revision", "options")}
                          for row in rows]
-                present = {key for key in media_refs(cards) if (self.library.root / media_key(key)).is_file()}
+                present = {key for key in media_refs(cards) if self.library.media_path(key).is_file()}
                 for kind in ("written", "choice", "dictation", "formula", "number", "diagram", "image-choice"):
                     for index, question in enumerate(build(rows, kind, "front", "pl", "strict", True, len(rows), 2027, present)):
                         questions[f"{kind}:{index}"] = question
@@ -72,11 +72,12 @@ class Offline:
             attachments = {row["digest"]: row["byte_count"] for row in db.execute(
                 "SELECT digest,byte_count FROM media WHERE digest IN (SELECT value FROM json_each(?))",
                 (encode(sorted(present)),))}
+            config = retention_setting(db)
             snapshot = {"id": pack_id, "material": material_id, "title": material["title"], "kind": material["kind"],
                         "revision": material["revision"], "generation": generation, "actor": actor,
                         "issued_at": int(instant.timestamp()), "reservation_ends": int(end.timestamp()), "day": day,
                         "cards": cards, "questions": questions, "paragraphs": text, "memory": memories,
-                        "reserved": reserved, "attachments": attachments, "scheduler": SCHEDULER.to_dict()}
+                        "reserved": reserved, "attachments": attachments, "scheduler": scheduler(config["retention"]).to_dict(), "retention_config": config}
             data = encode(snapshot)
             if len(data.encode("utf-8")) + sum(attachments.values()) > 128 * 1024**2:
                 raise Conflict("Pakiet offline przekracza 128 MiB.")
@@ -148,7 +149,12 @@ class Offline:
             return {"status": "draft" if material and material[0] == pack["revision"] else "changed",
                     "card": event["card"], "draft": event["draft"]}, None
         if kind == "game":
-            return {"status": "recorded", "game": event["game"], "points": event["points"]}, None
+            result = {"status": "recorded", "game": event["game"], "points": event["points"]}
+            if event["game"] == "blocks" and event.get("block_mode"):
+                result["block_mode"] = event["block_mode"]
+            if event["game"] == "orbit" and event.get("orbit_mode"):
+                result["orbit_mode"] = event["orbit_mode"]
+            return result, None
         if kind == "rating":
             card = cards.get(event["card"])
         else:
@@ -158,6 +164,8 @@ class Offline:
             raise Missing("Próba nie należy do pobranego materiału.")
         current = db.execute("SELECT available,knowledge_revision FROM card WHERE id=?", (card["id"],)).fetchone()
         changed = not current or not current["available"] or current["knowledge_revision"] != card["knowledge_revision"] or not self.current(db, pack["material"])
+        if self.private and not current:
+            return {"status": "changed", "card": card["id"]}, None
         if kind == "rating":
             if changed:
                 return {"status": "changed", "card": card["id"]}, None
@@ -191,9 +199,10 @@ class Offline:
         previous = json.loads(expected["state_json"]) if expected else None
         if previous:
             instant = max(instant, datetime.fromisoformat(previous["last_review"]))
-        state = schedule(ident, previous, event["rating"], instant)
+        config = frozen.get("retention_config", {"retention": 90})
+        state = schedule(ident, previous, event["rating"], instant, config["retention"])
         after = {"card_id": ident, "knowledge_revision": rev, "state_json": encode(state), "due_at": state["due"],
-                 "introduced_at": expected["introduced_at"] if expected else instant.isoformat(), "algorithm": FSRS}
+                 "introduced_at": expected["introduced_at"] if expected else instant.isoformat(), "algorithm": algorithm(config)}
         current = dict(current) if current else None
         if current == expected:
             Flashcards.save_memory(db, ident, rev, after)
@@ -226,4 +235,4 @@ class Offline:
     def attachment(self, actor, pack_id, key):
         if key not in self.descriptor(actor, pack_id)["attachments"]:
             raise Missing("Brak tego pliku w pakiecie.")
-        return self.library.root / media_key(key)
+        return self.library.media_path(key)

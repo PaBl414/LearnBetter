@@ -56,6 +56,20 @@ class ExamTests(unittest.TestCase):
         with database(self.library.path) as db:
             return self.engine.load(db, ident)[1]
 
+    def test_quality_preview_reports_shortage_and_missing_recordings(self):
+        config = self.config(count=20, weights={"written": 1})
+        config["filters"]["selected"] = [card["id"] for card in self.rows[:13]]
+        preview = self.engine.preview(config)
+        self.assertEqual(preview["questions"], 13)
+        self.assertEqual(preview["quality"]["available"], {"written": 13})
+        config["weights"] = {"dictation": 1}
+        preview = self.engine.preview(config)
+        self.assertEqual(preview["questions"], 0)
+        self.assertEqual(preview["quality"]["available"], {"dictation": 0})
+        self.assertEqual(preview["quality"]["issue_count"], 13)
+        with self.assertRaises(Conflict):
+            self.engine.start("phone", self.command(0), config, preview["token"])
+
     def test_equal_card_distribution_and_frozen_sheet(self):
         state, preview = self.start()
         self.assertEqual(preview["distribution"], {"choice": 5, "truth": 5, "written": 5, "match": 5})
@@ -93,6 +107,18 @@ class ExamTests(unittest.TestCase):
         self.assertEqual(rebooted.view(paused["id"], "laptop")["status"], "paused")
         resumed = self.act(paused, "resume", actor="laptop")
         self.assertEqual(resumed["position"], 1)
+
+    def test_comparison_requires_closed_attempts_and_counts_shared_cards(self):
+        first,_=self.start(direction="front",weights={"written":1},count=6)
+        second,_=self.start(direction="front",weights={"written":1},count=6)
+        with self.assertRaises(Conflict): self.engine.compare(first["id"],second["id"],"phone")
+        for state,correct in ((first,False),(second,True)):
+            answers={q["id"]:q["model"] if correct else "not correct" for q in self.snapshot(state["id"])["questions"]}
+            saved=self.draft(state,answers)
+            self.act(saved,"submit",confirm_blank=False)
+        report=self.engine.compare(first["id"],second["id"],"phone")
+        self.assertEqual(report["common"],6)
+        self.assertEqual(report["improved"],6)
 
     def test_deadline_restart_idempotent_submit_and_late_draft(self):
         state, _ = self.start(direction="front", weights={"written": 1}, count=3, minutes=1)

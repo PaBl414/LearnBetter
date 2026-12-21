@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { Link } from "react-router-dom";
-import { api, envelope, type Settings } from "./api";
+import { Link,useNavigate } from "react-router-dom";
+import { api, envelope, refreshInterval, useConnectionHealth, type Settings } from "./api";
 import type { Translate } from "./i18n";
 
 export type Direction = "front" | "back" | "both";
@@ -12,11 +12,12 @@ type Goal = { title: string; filters: Filters; direction: Direction; deadline: s
   minutes: number; reminder: boolean };
 type Schedule = { remaining: number; available_days: number; learning_days: number; review_day: string | null;
   daily_cards: number; capacity: number; seconds_per_card: number; median_based: boolean; overload: boolean;
-  excess_cards: number; today_available: boolean;
+  excess_cards: number; today_available: boolean; today_completed: number; today_planned: number;
+  missing_days: number | null; missing_minutes: number; proposed_deadline: string | null;
   days: { day: string; cards: number; minutes: number; review: boolean }[] };
 type Saved = Goal & { id: string; revision: number; plan: Schedule };
 type Reminders = { reminder_time: string; quiet_start: string; quiet_end: string };
-type Listing = { items: Saved[]; settings: Reminders; today: string; timezone: string };
+type Listing = { refresh_after_ms?:number; items: Saved[]; settings: Reminders; today: string; timezone: string; unique_remaining: number; unique_today: number };
 
 export function DirectionSelect({ value, change, t }: { value: Direction; change: (item: Direction) => void; t: Translate }) {
   return <label>{t("Kierunek", "Direction")}<select value={value} onChange={event => change(event.target.value as Direction)}>
@@ -34,7 +35,7 @@ function fromSearch(params: URLSearchParams): Goal {
     deadline: params.get("deadline") ?? "", weekdays: [0, 1, 2, 3, 4], days_off: [], minutes: 25, reminder: true };
 }
 
-function learnPath(goal: Goal) {
+export function learnPath(goal: Pick<Goal, "filters" | "direction" | "deadline">) {
   const params = new URLSearchParams({ goal: "deadline", deadline: goal.deadline, direction: goal.direction });
   if (goal.filters.set_id) params.set("set", goal.filters.set_id);
   if (goal.filters.flashcard_id) params.set("flashcards", goal.filters.flashcard_id);
@@ -49,6 +50,8 @@ function GoalForm({ initial, sets, t, busy, onSave }: {
   initial: Goal; sets: SetItem[]; t: Translate; busy: boolean; onSave: (goal: Goal) => Promise<void>;
 }) {
   const [values, setValues] = useState(initial);
+  const [preview,setPreview]=useState<{before:Schedule|null;after:Schedule}>();const [previewError,setPreviewError]=useState(false);
+  useEffect(()=>{setPreview(undefined);setPreviewError(false);if(!values.title.trim()||!values.deadline||!values.weekdays.length||values.minutes<1||values.minutes>720||busy)return;let active=true;const timer=window.setTimeout(()=>{const {title,filters,direction,deadline,weekdays,days_off,minutes,reminder}=values;void api<{before:Schedule|null;after:Schedule}>("progress/goals/preview",{goal:{title,filters,direction,deadline,weekdays,days_off,minutes,reminder},ident:"id" in initial?(initial as Saved).id:null}).then(result=>{if(active)setPreview(result);},()=>{if(active)setPreviewError(true);});},350);return()=>{active=false;window.clearTimeout(timer);};},[values,initial,busy]);
   const [dayOff, setDayOff] = useState("");
   const scoped = Boolean(values.filters.folder_id || values.filters.tag_id || values.filters.flashcard_id ||
     values.filters.stars || values.filters.errors);
@@ -89,6 +92,8 @@ function GoalForm({ initial, sets, t, busy, onSave }: {
       <label><input type="checkbox" checked={values.reminder} onChange={event => setValues({ ...values, reminder: event.target.checked })} />
         {" "}{t("Przypominaj w dni nauki", "Remind me on study days")}</label>
       <button className="primary" disabled={!values.weekdays.length}>{t("Zapisz cel", "Save goal")}</button>
+      {previewError&&<p role="alert">{t("Nie można przygotować planu. Sprawdź zakres i dni.","Cannot prepare the plan. Check scope and days.")}</p>}
+      {preview&&<section aria-live="polite"><h3>{t("Podgląd zmiany","Change preview")}</h3>{preview.before&&<p>{t("Dotychczas","Before")}: {preview.before.learning_days} {t("dni","days")} · {preview.before.missing_minutes} {t("brakujących minut","missing minutes")}</p>}<p>{t("Po zmianie","After")}: {preview.after.learning_days} {t("dni","days")} · {preview.after.days.reduce((sum,day)=>sum+day.minutes,0)} min ({t("widoczne dni planu","visible plan days")}) · {preview.after.missing_minutes} {t("brakujących minut","missing minutes")}</p>{!preview.after.available_days&&<p>{t("Brak dostępnych dni przed terminem.","No available days before deadline.")}</p>}{preview.after.proposed_deadline&&<p>{t("Proponowany termin","Feasible deadline")}: {preview.after.proposed_deadline}</p>}</section>}
     </fieldset>
   </form>;
 }
@@ -106,9 +111,12 @@ function ReminderForm({ settings, busy, save, t }: { settings: Reminders; busy: 
   </form>;
 }
 
-function GoalCard({ item, today, t, disabled, edit, remove }: { item: Saved; today: string; t: Translate;
-  disabled: boolean; edit: () => void; remove: () => void }) {
+function GoalCard({ item, today, t, disabled, edit, remove, replan, settings }: { item: Saved; today: string; t: Translate;
+  disabled: boolean; edit: () => void; remove: () => void; replan: (deadline: string) => void;settings:Settings }) {
   const plan = item.plan;
+  const [showReady,setShowReady]=useState(false);const [message,setMessage]=useState("");const [practicing,setPracticing]=useState(false);const navigate=useNavigate();
+  const ready=useQuery({queryKey:["study","readiness",item.id,item.revision],enabled:showReady,queryFn:()=>api<{missing:number;errors:number;written:number;other:number;missing_front:number;missing_back:number;last_at:string|null}>("progress/goals/"+item.id+"/readiness")});
+  async function practice(direction:"front"|"back"){setPracticing(true);setMessage("");try{const result=await api<{origin:string}>("progress/goals/"+item.id+"/missing",{...envelope(settings),direction});navigate("/flashcards?"+new URLSearchParams({origin:result.origin,answer:direction,mistakes:"1"}));}catch{setMessage(t("Nie można przygotować zakresu.","Could not prepare scope."));}finally{setPracticing(false);}}
   const current = plan.days.find(day => day.day === today);
   return <article className="panel goal-card">
     <h3>{item.title}</h3>
@@ -117,6 +125,11 @@ function GoalCard({ item, today, t, disabled, edit, remove }: { item: Saved; tod
       t("Dziś do nauki", "Study today") + " · " + current.cards + " · " + current.minutes + " min"}</strong></p> :
       <p>{plan.available_days ? t("Dziś dzień wolny", "Rest day today") : t("Brak dni nauki do terminu", "No study days before the deadline")}</p>}
     {plan.overload && <p className="study-overload" role="status">{t("Budżet nie wystarcza na pozostałe karty", "The budget cannot cover the remaining cards")} · {plan.excess_cards}</p>}
+    <p>{t("Dziś wykonano z planu", "Done today")} · {plan.today_completed}/{plan.today_planned}</p>
+    {plan.overload && <p>{t("Brakuje minut", "Missing minutes")} · {plan.missing_minutes}
+      {plan.missing_days !== null && " · " + t("Dodatkowe dni nauki", "Extra study days") + " " + plan.missing_days}</p>}
+    {plan.proposed_deadline && <button disabled={disabled} onClick={() => replan(plan.proposed_deadline!)}>
+      {t("Przyjmij nowy termin", "Accept new deadline")} · {plan.proposed_deadline}</button>}
     <p>{t("Szacowany czas na pojęcie", "Estimated time per term")} · {plan.seconds_per_card} s ({plan.median_based ?
       t("mediana", "median") : t("wartość startowa", "starting estimate")})</p>
     {!!plan.days.length && <details>
@@ -125,8 +138,13 @@ function GoalCard({ item, today, t, disabled, edit, remove }: { item: Saved; tod
         t("Powtórka błędów", "Review mistakes") : day.cards + " · " + day.minutes + " min"}</li>)}</ul>
       {plan.review_day && !plan.days.some(day => day.review) && <p>{t("Powtórka błędów", "Review mistakes")} · {plan.review_day}</p>}
     </details>}
+    <details onToggle={event=>setShowReady(event.currentTarget.open)}><summary>{t("Gotowość do sprawdzianu","Test readiness")}</summary>
+    {ready.isError&&<p role="alert">{t("Nie można odczytać gotowości","Could not load readiness")}</p>}
+    {ready.data&&<><ul><li>{t("Jeszcze nie sprawdzono","Not checked yet")}: {ready.data.missing}</li><li>{t("Otwarte błędy","Open mistakes")}: {ready.data.errors}</li><li>{t("Poprawne odtworzenie pisemne","Correct written recall")}: {ready.data.written}</li><li>{t("Pozostałe próby","Other attempts")}: {ready.data.other}</li></ul><p>{t("Liczby dotyczą kierunków, nie przewidywanej oceny.","Counts refer to directions, not a predicted grade.")} {ready.data.last_at&&new Date(ready.data.last_at).toLocaleString()}</p>
+    {(["front","back"] as const).map(side=>ready.data![`missing_${side}`]>0&&<button key={side} disabled={disabled||practicing} onClick={()=>void practice(side)}>{t("Przejrzyj niesprawdzone","Review unchecked")} · {side==="front"?t("Pojęcia","Terms"):t("Definicje","Definitions")} ({ready.data![`missing_${side}`]})</button>)}{message&&<p role="alert">{message}</p>}</>}
+    </details>
     <div className="form-actions">
-      <Link to={learnPath(item)}>{t("Ucz się według celu", "Study for this goal")}</Link>
+      <Link to={"/learn?tab=lesson&goals="+item.id}>{t("Ułóż lekcję","Plan a lesson")}</Link><Link className="primary" to={learnPath(item)}>{t("Ucz się według celu", "Study for this goal")}</Link>
       <a href={"/api/v1/progress/goals/" + item.id + "/calendar.ics"}>{t("Pobierz kalendarz ICS", "Download ICS calendar")}</a>
       <button disabled={disabled} onClick={edit}>{t("Edytuj cel", "Edit goal")}</button>
       <button disabled={disabled} onClick={remove}>{t("Usuń cel", "Delete goal")}</button>
@@ -191,7 +209,9 @@ export function StudyGoals({ settings, t, offline, sets, params }: {
 }) {
   const key = ["study", "goals"];
   const store = useQueryClient();
-  const listing = useQuery({ queryKey: key, queryFn: () => api<Listing>("progress/goals"), refetchInterval: 30_000 });
+  const connected=useConnectionHealth();
+  const listing = useQuery({ queryKey: key, queryFn: () => api<Listing>("progress/goals"), refetchInterval:query=>refreshInterval(connected,query.state.data,30000),refetchOnWindowFocus:"always" });
+  const week = useQuery({queryKey:["study","week"],queryFn:()=>api<{day:string;minutes:number;reviews:number;overdue:number}[]>("progress/week"),refetchInterval:refreshInterval(connected,listing.data,30000),refetchOnWindowFocus:"always"});
   const [editing, setEditing] = useState<Saved | "new" | null>(params.has("deadline") ? "new" : null);
   const [working, setWorking] = useState(false);
   const [message, setMessage] = useState("");
@@ -207,6 +227,10 @@ export function StudyGoals({ settings, t, offline, sets, params }: {
     finally { setWorking(false); }
   }
   return <>
+    <section className="panel"><h2>{t("Najbliższe 7 dni","Next 7 days")}</h2><p>{t("Minuty to suma planów celów; powtórki to aktualnie znane terminy FSRS.","Minutes sum goal plans; reviews are currently known FSRS due dates.")}</p>
+    {week.isError&&<button onClick={()=>void week.refetch()}>{t("Ponów odczyt","Retry loading")}</button>}
+    {week.data&&<><div className="week-bars" aria-hidden="true">{week.data.map(day=><div key={day.day}><span>{day.day.slice(5)}</span><meter min={0} max={Math.max(1,...week.data!.map(item=>item.minutes))} value={day.minutes}/></div>)}</div><table><thead><tr><th>{t("Dzień","Day")}</th><th>{t("Minuty","Minutes")}</th><th>{t("Powtórki","Reviews")}</th><th>{t("Zaległe","Overdue")}</th></tr></thead><tbody>{week.data.map(day=><tr key={day.day}><td>{day.day}</td><td>{day.minutes}</td><td>{day.reviews}</td><td>{day.overdue}</td></tr>)}</tbody></table></>}
+    </section>
     <section className="panel catalog-form">
       <div className="title-row"><h2>{t("Cele nauki", "Study goals")}</h2>
         <button disabled={disabled} onClick={() => setEditing("new")}>{t("Dodaj cel", "Add goal")}</button></div>
@@ -219,8 +243,16 @@ export function StudyGoals({ settings, t, offline, sets, params }: {
             weekdays: goal.weekdays, days_off: goal.days_off, minutes: goal.minutes, reminder: goal.reminder } },
           editing === "new" ? 0 : editing.revision, true)} />}
       {editing && <button onClick={() => setEditing(null)}>{t("Anuluj", "Cancel")}</button>}
-      {listing.data?.items.map(item => <GoalCard key={item.id} item={item} today={listing.data.today} t={t} disabled={disabled}
-        edit={() => setEditing(item)} remove={() => {
+      {listing.data && !!listing.data.items.length && <p>{t("Unikalne fiszki we wszystkich celach", "Distinct cards across all goals")} · {
+        t("pozostało", "remaining")} {listing.data.unique_remaining} · {t("dziś wykonano", "done today")} {listing.data.unique_today}</p>}
+      {listing.data?.items.map(item => <GoalCard key={item.id} item={item} today={listing.data.today} t={t} disabled={disabled} settings={settings}
+        edit={() => setEditing(item)}
+        replan={deadline => {
+          if (window.confirm(t("Zapisać zaproponowany termin?", "Save the suggested deadline?"))) {
+            const { title, filters, direction, weekdays, days_off, minutes, reminder } = item;
+            void send("goals/" + item.id, { goal: { title, filters, direction, deadline, weekdays, days_off, minutes, reminder } }, item.revision);
+          }
+        }} remove={() => {
           if (window.confirm(t("Usunąć ten cel i jego przypomnienia?", "Delete this goal and its reminders?"))) {
             void send("goals/" + item.id + "/remove", {}, item.revision, true);
           }

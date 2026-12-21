@@ -27,6 +27,10 @@ class Settings(Model):
     ranked: bool = False
     sound: bool = False
     quiz: Literal["choice", "written"] = "choice"
+    block_mode: Literal["classic", "gentle", "challenges", "daily"] = "classic"
+    orbit_mode: Literal["timed", "training"] = "timed"
+    orbit_pace: Literal["free", "adaptive"] = "free"
+    pair_training: bool = False
     pairs: Annotated[int, Field(ge=2, le=6)] = 6
     seed: Annotated[int, Field(ge=0, le=2147483647)] = 42
 
@@ -36,7 +40,7 @@ class Start(Command):
 
 
 class Simple(Model):
-    action: Literal["pause", "conceal", "resume", "takeover", "restart", "next"]
+    action: Literal["pause", "conceal", "resume", "takeover", "restart", "next", "retry_challenge", "block_hint"]
 
 
 class Connect(Model):
@@ -82,14 +86,15 @@ def add_games(app, library, device):
 
     @app.post("/api/v1/games")
     def new(request: Request, body: Start):
-        actor = device(request)["id"]
-        return handled(engine.start, actor, body.envelope(), body.settings.model_dump(mode="json"))
+        actor = device(request)["session_id"]
+        options = body.settings.model_dump(mode="json", exclude={"orbit_mode"} if body.settings.orbit_mode == "timed" else None)
+        return handled(engine.start, actor, body.envelope(), options)
 
     @app.get("/api/v1/games/{ident}")
     def view(request: Request, ident: UUID):
-        return handled(engine.view, str(ident), device(request)["id"])
+        return handled(engine.view, str(ident), device(request)["session_id"])
 
     @app.post("/api/v1/games/{ident}/action")
     def action(request: Request, ident: UUID, body: Change):
-        actor = device(request)["id"]
+        actor = device(request)["session_id"]
         return handled(engine.change, str(ident), actor, body.envelope(), body.operation.model_dump(mode="json"))

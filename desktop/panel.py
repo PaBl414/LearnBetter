@@ -7,10 +7,11 @@ import logging
 from logging.handlers import RotatingFileHandler
 import os
 from pathlib import Path
+from queue import Empty, SimpleQueue
 import sqlite3
 from threading import Thread
 import tkinter as tk
-from tkinter import filedialog, messagebox, simpledialog, ttk
+from tkinter import messagebox, simpledialog, ttk
 import webbrowser
 
 from dataclasses import replace
@@ -18,78 +19,141 @@ from datetime import datetime
 import segno
 
 from server.accounts import Accounts, usage
-from server.account_backup import export_accounts, restore_accounts
 from server.account_keys import default_data_dir
 from server.database import database
+from server.diagnostics import probe_cipher
+from server.maintenance import PANEL_ZONE
 from server.network import LOCAL, private_interfaces
 from server.releases import Releases
-from server.service import Service
+from server.service import switch_listener
+from desktop.backup_controls import BackupControls
+from desktop.legacy_import_dialog import show_legacy_import
 from desktop.registration_panel import show_registration_panel
+
+logger = logging.getLogger(__name__)
 
 
 
 
 class Panel:
-    def __init__(self, root, store):
+    def __init__(self, root, store, security_root=None):
         self.root = root
         self.store = store
         self.maintenance = None
         self.service = None
+        self.retiring = []
+        self.backups = BackupControls(self, security_root)
         self.targets = []
         self.selection = tk.StringVar()
         self.address = tk.StringVar(value="Serwer zatrzymany")
         self.port = tk.StringVar(value=str(store.get_port()))
         self.usage_cache = {}
         self.usage_busy = False
+        self.device_data = ([], [])
+        self.scan_result = SimpleQueue()
+        self.account_filter = tk.StringVar()
+        self.over_limit = tk.BooleanVar()
         self.notice = tk.StringVar()
         self.qr = None
         self.registration_window = None
         root.title("LernBetter · Panel serwera")
-        frame = ttk.Frame(root, padding=16)
+        frame = ttk.Frame(root, padding=12)
         frame.grid(sticky="nsew")
-        frame.columnconfigure(0, weight=1)
         root.columnconfigure(0, weight=1)
-        ttk.Label(frame, text="Adres serwera", font=("Segoe UI", 13, "bold")).grid(sticky="w")
-        toolbar = ttk.Frame(frame)
-        toolbar.grid(row=1, column=0, sticky="ew", pady=(5, 6))
-        toolbar.columnconfigure(0, weight=1)
-        self.interfaces = ttk.Combobox(toolbar, textvariable=self.selection, state="readonly", width=39)
-        self.interfaces.grid(row=0, column=0, sticky="ew")
-        ttk.Button(toolbar, text="Odśwież", command=self.refresh_interfaces).grid(row=0, column=1, padx=4)
-        ttk.Button(toolbar, text="Zastosuj adres", command=self.use_selection).grid(row=0, column=2)
-        ttk.Label(frame, textvariable=self.address).grid(row=2, sticky="w")
-        self.qr_label = ttk.Label(frame)
-        self.qr_label.grid(row=2, column=1, rowspan=4, sticky="n", padx=(12, 0))
-        links = ttk.Frame(frame)
-        links.grid(row=3, sticky="w", pady=6)
-        ttk.Button(links, text="Otwórz LernBetter", command=self.open_browser).pack(side="left")
-        ttk.Button(links, text="Zatrzymaj", command=self.stop_button).pack(side="left")
-        ttk.Label(frame, text="Port").grid(row=4, sticky="w")
-        ttk.Entry(frame, textvariable=self.port, width=8).grid(row=4, sticky="w", padx=(40, 0))
-        ttk.Label(frame, textvariable=self.notice, wraplength=480).grid(row=5, sticky="w", pady=6)
+        root.rowconfigure(0, weight=1)
+        frame.columnconfigure(0, weight=1)
+        frame.rowconfigure(0, weight=1)
+        tabs = ttk.Notebook(frame)
+        tabs.grid(sticky="nsew")
+        for title, build in (("Połączenie", self.build_connection_tab),
+                             ("Konta i urządzenia", self.build_accounts_tab),
+                             ("Kopie", self.build_backups_tab)):
+            tab = ttk.Frame(tabs, padding=12)
+            tabs.add(tab, text=title)
+            build(tab)
+        tabs.select(0)
+        tabs.enable_traversal()
+        ttk.Label(frame, textvariable=self.notice, wraplength=680).grid(row=1, sticky="w", pady=(8, 0))
 
-        ttk.Label(frame, text="Konta i zalogowane urządzenia").grid(row=6, sticky="w")
+        self.refresh_interfaces()
+        saved = self.store.listener_address()
+        chosen = next((target for target in self.targets if str(target.address) == saved), None)
+        if chosen:
+            self.interfaces.current(self.targets.index(chosen))
+        self.start(chosen or LOCAL, persist=not saved or chosen is not None, fallback=True)
+        self.refresh_devices()
+        self.root.after(500, self.backups.tick_backups)
+        root.protocol("WM_DELETE_WINDOW", self.exit)
+
+    def build_connection_tab(self, frame):
+        frame.columnconfigure(0, weight=1)
+        ttk.Label(frame, text="Adres serwera", font=("Segoe UI", 13, "bold")).grid(row=0, column=0, sticky="w")
+        ttk.Label(frame, textvariable=self.address, font=("Segoe UI", 12)).grid(row=1, column=0, sticky="w")
+        ttk.Label(frame, text="HTTP · sieć zaufana").grid(row=2, column=0, sticky="w")
+        self.qr_label = ttk.Label(frame)
+        self.qr_label.grid(row=0, column=1, rowspan=5, sticky="ne", padx=(16, 0))
+
+        toolbar = ttk.Frame(frame)
+        toolbar.grid(row=3, column=0, sticky="ew", pady=(12, 4))
+        toolbar.columnconfigure(1, weight=1)
+        ttk.Label(toolbar, text="Interfejs").grid(row=0, column=0, sticky="w")
+        self.interfaces = ttk.Combobox(toolbar, textvariable=self.selection, state="readonly", width=39)
+        self.interfaces.grid(row=0, column=1, sticky="ew", padx=6)
+        ttk.Button(toolbar, text="Odśwież", command=self.refresh_interfaces).grid(row=0, column=2)
+        ttk.Label(toolbar, text="Nowy port").grid(row=1, column=0, sticky="w", pady=6)
+        ttk.Entry(toolbar, textvariable=self.port, width=8).grid(row=1, column=1, sticky="w", padx=6)
+        ttk.Button(toolbar, text="Zastosuj adres", command=self.use_selection).grid(row=1, column=2)
+
+        links = ttk.Frame(frame)
+        links.grid(row=4, column=0, sticky="w", pady=6)
+        for label, action in (("Otwórz LernBetter", self.open_browser), ("Kopiuj adres", self.copy_address),
+                              ("Pomoc SSL", self.ssl_help), ("Sprawdź z telefonu", self.check_phone), ("Zatrzymaj", self.stop_button)):
+            ttk.Button(links, text=label, command=action).pack(side="left", padx=(0, 5))
+
+    def build_accounts_tab(self, frame):
+        frame.columnconfigure(0, weight=1)
+        frame.rowconfigure(1, weight=1)
+        filters = ttk.Frame(frame)
+        filters.grid(row=0, columnspan=2, sticky="ew")
+        ttk.Label(filters, text="ID lub IP").pack(side="left")
+        ttk.Entry(filters, textvariable=self.account_filter, width=28).pack(side="left", padx=5)
+        ttk.Checkbutton(filters, text="Tylko ponad limitem", variable=self.over_limit,
+                        command=self.render_devices).pack(side="left")
+        self.account_filter.trace_add("write", lambda *_: self.render_devices())
         self.devices = ttk.Treeview(frame, columns=("usage", "ip", "mac", "seen"),
                                     show="tree headings", height=12, selectmode="browse")
         for key, title, width in (
-                ("#0", "ID konta lub sesji", 245), ("usage", "Zużycie / limit", 150),
-                ("ip", "Lokalne IP", 115), ("mac", "MAC", 145), ("seen", "Aktywność", 120)):
+                ("#0", "Konto lub urządzenie", 245), ("usage", "Zużycie / limit", 150),
+                ("ip", "Lokalne IP", 115), ("mac", "MAC", 145), ("seen", "Status i aktywność", 205)):
             self.devices.heading(key, text=title)
             self.devices.column(key, width=width)
-        self.devices.grid(row=7, columnspan=2, sticky="nsew")
-        actions = ttk.Frame(frame)
-        actions.grid(row=8, sticky="w", pady=6)
-        for label, action in (
-                ("Odłącz urządzenie", self.revoke), ("Zmień limit", self.change_quota),
-                ("Usuń konto", self.delete_account), ("Zaszyfrowana kopia kont", self.backup_accounts),
-                ("Odtwórz kopię", self.restore_accounts), ("Ochrona rejestracji", self.open_registration)):
-            ttk.Button(actions, text=label, command=action).pack(side="left", padx=(0, 5))
-        self.refresh_interfaces()
-        self.start(LOCAL)
-        self.refresh_devices()
-        root.protocol("WM_DELETE_WINDOW", self.exit)
+        self.devices.grid(row=1, column=0, sticky="nsew")
+
+        vertical = ttk.Scrollbar(frame, orient="vertical", command=self.devices.yview)
+        vertical.grid(row=1, column=1, sticky="ns")
+        horizontal = ttk.Scrollbar(frame, orient="horizontal", command=self.devices.xview)
+        horizontal.grid(row=2, column=0, sticky="ew")
+        self.devices.configure(yscrollcommand=vertical.set, xscrollcommand=horizontal.set)
+        for index, actions in enumerate((
+            (("Odłącz urządzenie", self.revoke), ("Zmień limit", self.change_quota), ("Usuń konto", self.delete_account)),
+            (("Ochrona rejestracji", self.open_registration), ("Import ze starszej biblioteki", self.import_legacy)),
+        ), 3):
+            group = ttk.Frame(frame)
+            group.grid(row=index, column=0, sticky="w", pady=(5, 0))
+            for label, action in actions:
+                ttk.Button(group, text=label, command=action).pack(side="left", padx=(0, 5))
+
+    def build_backups_tab(self, frame):
+        actions = (("Zaszyfrowana kopia kont", self.backups.backup_accounts), ("Sprawdź kopię", self.backups.check_backup),
+                   ("Odtwórz kopię", self.backups.restore_accounts), ("Harmonogram kopii", self.backups.configure_backup), ("Ponów teraz",self.backups.retry_now),
+                   ("Sprawdź możliwość uruchomienia",self.backups.check_startup))
+        for index, (label, action) in enumerate(actions):
+            ttk.Button(frame, text=label, command=action).grid(row=index // 2, column=index % 2, sticky="ew", padx=4, pady=4)
+        ttk.Label(frame, textvariable=self.backups.status, wraplength=680).grid(row=3, columnspan=2, sticky="w", pady=8)
 
     def open_registration(self):
+        if self.maintenance is not None:
+            return
         if self.registration_window is not None and self.registration_window.winfo_exists():
             self.registration_window.lift()
         else:
@@ -112,38 +176,53 @@ class Panel:
         if listener != LOCAL and listener not in list(private_interfaces()):
             self.notice.set("Wybrany interfejs zmienił adres lub jest odłączony. Odśwież listę.")
             return
-        self.start(listener)
+        self.start(listener, confirm=True)
 
-    def start(self, listener):
+    def start(self, listener, *, persist=True, confirm=False, fallback=False, use_entry=True, show_ready=True):
+        if self.maintenance is not None:
+            return
         try:
-            listener = replace(listener, port=int(self.port.get()))
+            if use_entry:
+                listener = replace(listener, port=int(self.port.get()))
         except ValueError:
             self.notice.set("Wpisz port od 1 do 65535.")
             return
         previous = self.service.listener if self.service else None
         if previous == listener:
-            return
-        try:
+            if self.service.thread.is_alive():
+                return
             self.stop()
-        except RuntimeError as error:
-            self.notice.set(str(error))
+        if previous is not None and confirm and not messagebox.askyesno(
+                "Zmiana adresu", f"Klienci korzystający z {previous.url} stracą połączenie.\n"
+                f"Po przełączeniu otwórz {listener.url}. Kontynuować?", parent=self.root):
             return
-        try:
-            self.service = Service(self.store, listener)
-        except (OSError, ValueError, RuntimeError) as error:
-            if previous is not None:
-                try:
-                    self.service = Service(self.store, previous)
-                except (OSError, ValueError, RuntimeError):
-                    pass
-            self.show_address()
-            if previous:
+        outcome = []
+
+        def prepare():
+            try:
+                outcome.append(switch_listener(self.store, listener, persist=persist))
+            except (OSError, ValueError, RuntimeError):
+                if not fallback or listener.address == LOCAL.address:
+                    raise
+                outcome.append(switch_listener(self.store, replace(LOCAL, port=listener.port), persist=False))
+
+        def finish(ok):
+            if ok:
+                if self.service:
+                    self.service.announce_address(outcome[0].listener.url)
+                    self.retiring.append(self.service)
+                    self.root.after(5000, self.service.retire)
+                self.service = outcome[0]
+                self.port.set(str(self.service.listener.port))
+                self.show_address()
+            elif previous:
                 self.port.set(str(previous.port))
-            self.notice.set(f"Nie można użyć {listener.authority}. Sprawdź, czy port jest wolny. {error}")
-            return
-        self.store.set_port(listener.port)
-        self.show_address()
-        self.notice.set("HTTP bez szyfrowania połączenia. Używaj w zaufanej sieci lokalnej.")
+
+        ready = "Serwer gotowy. Adres i kod QR są aktualne." if show_ready else None
+        self.run_maintenance(prepare, "Sprawdzanie nowego adresu…", ready, finish)
+
+    def active_url(self):
+        return self.service.listener.url if self.service is not None else None
 
     def show_address(self):
         if self.service is None:
@@ -151,23 +230,59 @@ class Panel:
             self.qr = None
             self.qr_label.configure(image="")
             return
-        self.address.set(self.service.listener.url)
-        if self.service.listener.address.is_loopback:
-            self.qr = None
-            self.qr_label.configure(image="")
-            return
+        url = self.active_url()
+        self.address.set(url)
         image = BytesIO()
-        segno.make_qr(self.service.listener.url).save(image, kind="png", scale=4)
+        segno.make_qr(url).save(image, kind="png", scale=4)
         self.qr = tk.PhotoImage(data=base64.b64encode(image.getvalue()).decode("ascii"))
         self.qr_label.configure(image=self.qr)
 
+    def check_phone(self):
+        service=self.service
+        if service is None or service.listener.address.is_loopback:
+            messagebox.showinfo("Sprawdź z telefonu","Najpierw wybierz adres LAN zamiast 127.0.0.1.",parent=self.root)
+            return
+        check=service.app.state.connection_check
+        token=check.begin()
+        url=service.listener.url+"/connection-check#"+token
+        window=tk.Toplevel(self.root)
+        window.title("Sprawdź połączenie z telefonu")
+        ttk.Label(window,text=service.listener.url,wraplength=360).pack(padx=16,pady=8)
+        image=BytesIO()
+        segno.make_qr(url).save(image,kind="png",scale=5)
+        photo=tk.PhotoImage(data=base64.b64encode(image.getvalue()).decode("ascii"))
+        label=ttk.Label(window,image=photo);label.image=photo;label.pack(padx=16,pady=8)
+        status=tk.StringVar(value="Zeskanuj QR i potwierdź na telefonie. Próba trwa do 120 sekund.")
+        ttk.Label(window,textvariable=status,wraplength=360).pack(padx=16,pady=8)
+        def close():
+            check.cancel(token)
+            window.destroy()
+        def poll():
+            if not window.winfo_exists():
+                return
+            state=check.status(token) if self.service is service else "expired"
+            if state=="waiting":
+                window.after(1000,poll)
+            else:
+                status.set("Telefon potwierdził dostęp do serwera." if state=="confirmed" else
+                           "Brak potwierdzenia lub zmiana adresu. Sprawdź Wi-Fi, adres i zaporę; nie ustalono przyczyny.")
+                check.cancel(token)
+        window.protocol("WM_DELETE_WINDOW",close)
+        ttk.Button(window,text="Zamknij",command=close).pack(pady=8)
+        poll()
+
     def stop_button(self):
+        if self.maintenance is not None:
+            return
         try:
             self.stop()
         except RuntimeError as error:
             self.notice.set(str(error))
 
     def stop(self):
+        for service in self.retiring[:]:
+            service.close()
+            self.retiring.remove(service)
         if self.service is not None:
             self.service.close()
             self.service = None
@@ -175,69 +290,115 @@ class Panel:
         self.notice.set("")
 
     def open_browser(self, path=""):
-        if self.service is not None:
-            webbrowser.open(self.service.listener.url + path)
+        if url := self.active_url():
+            webbrowser.open(url + path)
+
+    def copy_address(self):
+        if url := self.active_url():
+            self.root.clipboard_clear()
+            self.root.clipboard_append(url)
+            self.notice.set("Skopiowano pełny adres.")
+
+    def ssl_help(self):
+        example = self.active_url() or "http://127.0.0.1:8443"
+        messagebox.showinfo("Pomoc z połączeniem HTTP",
+            f"Adres panelu: {example}\n\nJeśli widzisz „SSL otrzymał rekord…” albo błąd bezpiecznego połączenia, "
+            "skopiuj adres i sprawdź po załadowaniu, czy przeglądarka używa http:// i portu z panelu. "
+            "Jeśli zamienia adres na https://, sprawdź ustawienia trybu HTTPS dla tej witryny albo otwórz adres w innej przeglądarce. "
+            "HTTP jest dostępny tylko w zaufanej sieci. Kod QR z adresem 127.0.0.1 działa na komputerze z serwerem.",
+            parent=self.root)
 
     def refresh_devices(self):
-        accounts, sessions = self.store.overview()
-        if not self.usage_busy and self.maintenance is None:
+        for service in self.retiring[:]:
+            if not service.thread.is_alive():
+                service.close()
+                self.retiring.remove(service)
+        finished_scan = False
+        try:
+            accounts, sessions, sizes = self.scan_result.get_nowait()
+            finished_scan = True
+            if accounts is not None:
+                self.device_data = accounts, sessions
+                self.usage_cache = sizes
+                self.render_devices()
+            self.usage_busy = False
+        except Empty:
+            pass
+        if not finished_scan and not self.usage_busy and self.maintenance is None:
             self.usage_busy = True
-            def scan():
-                sizes = {}
+            Thread(target=self.scan_devices, daemon=True).start()
+        self.root.after(400 if self.usage_busy else 2500, self.refresh_devices)
+
+    def scan_devices(self):
+        try:
+            accounts, sessions = self.store.overview(recent=True)
+            sizes = {}
+            for account in accounts:
+                ident = account["id"]
                 try:
-                    for account in accounts:
-                        ident = account["id"]
-                        path = self.store.root / "accounts" / ident / "library.sqlite3"
-                        if not path.exists():
-                            sizes[ident] = 0
-                            continue
-                        library = self.store.library(ident)
-                        with database(library.path, snapshot=True) as db:
+                    path = self.store.root / "accounts" / ident / "library.sqlite3"
+                    if path.is_file():
+                        with database(self.store.library(ident).path, snapshot=True) as db:
                             sizes[ident] = usage(db)
-                    self.usage_cache = sizes
+                    else:
+                        sizes[ident] = 0
                 except (KeyError, OSError):
-                    pass
-                finally:
-                    self.usage_busy = False
-            Thread(target=scan, daemon=True).start()
-        existing = set(self.devices.get_children())
+                    continue
+            self.scan_result.put((accounts, sessions, sizes))
+        except Exception:
+            logger.exception("Odczyt listy kont")
+            self.scan_result.put((None, None, None))
+
+    def render_devices(self):
+        accounts, sessions = self.device_data
+        query = self.account_filter.get().strip().casefold()
+        devices = {}
+        for row in sessions:
+            devices.setdefault(row["account"], []).append(row)
+        visible = set()
         for row in accounts:
             ident = row["id"]
+            group = devices.get(ident, [])
             amount = self.usage_cache.get(ident)
-            used = "…" if amount is None else f"{amount / 1e6:.2f}"
-            values = (f"{used} / {row['quota'] / 1e6:g} MB", "", "", "")
-            if ident in existing:
-                self.devices.item(ident, values=values)
-                existing.remove(ident)
-            else:
-                self.devices.insert("", "end", iid=ident, text=ident, values=values)
-        children = {item for row in accounts for item in self.devices.get_children(row["id"])}
-        for row in sessions:
-            ident = row["id"]
-            parent = row["account"]
-            if not self.devices.exists(parent) or parent in existing:
+            if self.over_limit.get() and (amount is None or amount <= row["quota"]):
                 continue
-            values = ("", row["ip"], row["mac"] or "—", datetime.fromtimestamp(row["seen"]).strftime("%d.%m %H:%M"))
-            if ident in children:
-                self.devices.item(ident, values=values)
-                children.remove(ident)
-            else:
-                self.devices.insert(parent, "end", iid=ident, text=ident, values=values)
-        for item in children | existing:
-            if self.devices.exists(item):
-                self.devices.delete(item)
-        self.root.after(2500, self.refresh_devices)
+            if query and query not in ident.casefold() and not any(query in dev["ip"].casefold() for dev in group):
+                continue
+            used = "…" if amount is None else f"{amount / 1e6:.2f}"
+            self.device_row(ident, "", ident, (f"{used} / {row['quota'] / 1e6:g} MB", "", "", ""))
+            visible.add(ident)
+            for device in group:
+                key = device["id"]
+                seen = datetime.fromtimestamp(device["seen"], PANEL_ZONE).strftime("%d.%m %H:%M")
+                status = "Sesja ważna" if device["active"] else "Ostatnio widziane"
+                self.device_row(key, ident, key if device["active"] else "Poprzednie logowanie",
+                                ("", device["ip"], device["mac"] or "niedostępny", status + " · " + seen))
+                visible.add(key)
+            for child in self.devices.get_children(ident):
+                if child not in visible:
+                    self.devices.delete(child)
+        for parent in self.devices.get_children():
+            if parent not in visible:
+                self.devices.delete(parent)
+
+    def device_row(self, key, parent, label, values):
+        if self.devices.exists(key):
+            self.devices.item(key, text=label, values=values)
+        else:
+            self.devices.insert(parent, "end", iid=key, text=label, values=values)
 
     def selected_account(self):
         selection = self.devices.selection()
-        return (self.devices.parent(selection[0]) or selection[0]) if selection else None
+        return (self.devices.parent(selection[0]) or selection[0]) if selection and self.devices.exists(selection[0]) else None
 
     def revoke(self):
         selected = self.devices.selection()
-        if selected and self.devices.parent(selected[0]):
+        if self.maintenance is None and selected and self.devices.parent(selected[0]) and not selected[0].startswith("seen/"):
             self.store.revoke(selected[0])
 
     def change_quota(self):
+        if self.maintenance is not None:
+            return
         account = self.selected_account()
         if account:
             current = next((row["quota"] for row in self.store.overview()[0] if row["id"] == account), None)
@@ -249,59 +410,40 @@ class Panel:
                 self.store.set_quota(account, limit * 1_000_000)
 
     def delete_account(self):
+        if self.maintenance is not None or self.usage_busy:
+            return
         account = self.selected_account()
-        if account and messagebox.askyesno("Usuń konto", f"Trwale usunąć konto {account} i jego dane?"):
-            self.pause_accounts(lambda: self.store.delete(account), "Usuwanie konta.", "Konto usunięte.")
+        devices = self.store.account_device_count(account) if account else None
+        if devices is not None and messagebox.askyesno("Usuń konto",
+                f"Trwale usunąć konto {account} i jego dane?\nWażne sesje: {devices[0]}.", parent=self.root):
+            delete = self.service.delete_account if self.service else self.store.delete
+            self.run_maintenance(lambda: delete(account), "Usuwanie konta.", "Konto usunięte.")
 
-    def backup_accounts(self):
-        if self.maintenance is not None:
-            return
-        path = filedialog.asksaveasfilename(defaultextension=".lbaccounts",
-                                            filetypes=[("Zaszyfrowane konta", "*.lbaccounts")])
-        if not path:
-            return
-        password = simpledialog.askstring("Kopia kont", "Hasło do kopii (minimum 12 znaków)",
-                                          show="*", parent=self.root)
-        if not password or len(password) < 12:
-            return
-        self.pause_accounts(lambda: export_accounts(self.store, path, password),
-                            "Zapisywanie zaszyfrowanej kopii.", "Kopia kont zapisana.")
+    def import_legacy(self):
+        show_legacy_import(self.root, self.store, self.selected_account(), self.pause_accounts,
+                           busy=self.maintenance is not None)
 
-    def restore_accounts(self):
-        if self.maintenance is not None:
-            return
-        path = filedialog.askopenfilename(filetypes=[("Zaszyfrowane konta", "*.lbaccounts")])
-        if not path:
-            return
-        parent = filedialog.askdirectory(title="Wybierz miejsce na nowy folder danych")
-        if not parent:
-            return
-        password = simpledialog.askstring("Odtwórz kopię", "Hasło do kopii", show="*", parent=self.root)
-        if not password:
-            return
-        output = []
-
-        def finish(ok):
-            if ok:
-                messagebox.showinfo("Kopia odtworzona", f"Dane są w nowym folderze:\n{output[0]}\n\n"
-                                    "Aby je otworzyć, uruchom panel z opcją --data-dir wskazującą ten folder.")
-
-        self.run_maintenance(lambda: output.append(restore_accounts(path, parent, password)),
-                             "Sprawdzanie i odtwarzanie kopii.", "Kopia odtworzona w nowym folderze.", finish)
-
-    def pause_accounts(self, work, progress, success):
+    def pause_accounts(self, work, progress, success, finished=None, *, quiet=False):
         if self.maintenance is not None or self.usage_busy:
             self.notice.set("Panel odczytuje dane. Spróbuj ponownie za chwilę.")
             return
         listener = self.service.listener if self.service else None
+        if self.registration_window is not None and self.registration_window.winfo_exists():
+            self.registration_window.destroy()
         try:
             self.stop()
         except RuntimeError as error:
             self.notice.set(str(error))
             return
-        self.run_maintenance(work, progress, success, lambda ok: self.start(listener) if listener else None)
+        def resume(ok):
+            if listener:
+                self.start(listener, persist=False, fallback=True, use_entry=False, show_ready=False)
+            if finished:
+                finished()
 
-    def run_maintenance(self, work, progress, success, finished=None):
+        self.run_maintenance(work, progress, success, resume, quiet=quiet)
+
+    def run_maintenance(self, work, progress, success, finished=None, *, quiet=False):
         result = []
 
         def execute():
@@ -319,9 +461,10 @@ class Panel:
             if finished:
                 finished(not result)
             if result:
-                self.notice.set("Operacja nie powiodła się.")
-                messagebox.showerror("Kopie LernBetter", result[0])
-            else:
+                self.notice.set("Operacja nie powiodła się. " + result[0])
+                if not quiet:
+                    messagebox.showerror("LernBetter", result[0], parent=self.root)
+            elif success:
                 self.notice.set(success)
 
         self.notice.set(progress)
@@ -359,9 +502,22 @@ def main():
     if options.install_dir and os.name != "nt":
         parser.error("--install-dir jest dostępne tylko dla paczki Windows.")
     options.data_dir = options.data_dir.resolve()
-    options.data_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
-    root = tk.Tk()
-    with (options.data_dir / "panel.lock").open("a+b") as lock:
+    try:
+        root = tk.Tk()
+    except tk.TclError as error:
+        from desktop.launch import show_tk_failure
+        show_tk_failure(error)
+        return
+    root.withdraw()
+    try:
+        probe_cipher()
+        options.data_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
+        lock_file = (options.data_dir / "panel.lock").open("a+b")
+    except (OSError, RuntimeError) as error:
+        messagebox.showerror("Nie można przygotować środowiska lub katalogu danych", str(error), parent=root)
+        root.destroy()
+        return
+    with lock_file as lock:
         try:
             lock_panel(lock)
         except OSError:
@@ -376,14 +532,21 @@ def main():
             logging.getLogger().addHandler(handler)
             if options.install_dir:
                 releases = Releases(options.install_dir)
-                application, _ = releases.paths(releases.current())
+                current = releases.current()
+                application, _ = releases.paths(current)
                 if application != Path(__file__).resolve().parents[1]:
                     raise RuntimeError("Wydanie zostało przełączone. Uruchom LernBetter ponownie.")
-            Panel(root, Accounts(options.data_dir))
+                if options.data_dir != releases.root / "data":
+                    raise ValueError("Uruchom zainstalowane wydanie ze skrótu LernBetter.")
+                data = releases.account_path(current)
+            else:
+                data = options.data_dir
+            Panel(root, Accounts(data), options.data_dir)
         except (OSError, sqlite3.Error, ValueError, RuntimeError) as error:
             messagebox.showerror("Nie można uruchomić LernBetter", str(error))
             root.destroy()
             return
+        root.deiconify()
         root.mainloop()
 
 

@@ -16,7 +16,7 @@ from server.library import Conflict, Missing, encode
 from server.questions import build, public
 
 
-def compose(cards, settings, available):
+def compose(cards, settings, available, quality=None):
     seed = settings["seed"]
     rng = random.Random(seed)
     ordered = list(cards)
@@ -28,11 +28,19 @@ def compose(cards, settings, available):
     target = min(settings["count"], len(cards))
     distribution, used, questions = Counter(), set(), []
 
-    def generate(source, kind, count, match_limit=6):
+    def generate(source, kind, count, match_limit=6, diagnostics=None):
         return build(source, kind, settings["direction"], settings["language"], settings["mode"], settings["diacritics"],
-                     count, seed, available, truth_pool_limit=16, match_limit=match_limit)
+                     count, seed, available, truth_pool_limit=16, match_limit=match_limit, diagnostics=diagnostics)
 
-    queues = {kind: deque(generate(ordered, kind, len(ordered))) for kind in kinds if kind != "match"}
+    diagnostics = set() if quality is not None else None
+    queues = {kind: deque(generate(ordered, kind, len(ordered), diagnostics=diagnostics)) for kind in kinds if kind != "match"}
+    if quality is not None:
+        available_counts = {kind: len(queue) for kind, queue in queues.items()}
+        if "match" in kinds:
+            available_counts["match"] = len(generate(ordered, "match", len(ordered), diagnostics=diagnostics))
+        quality.update(available=available_counts, issue_count=len(diagnostics),
+                       issues=[{"card": card, "set": material, "direction": direction, "code": code}
+                               for card, material, direction, code in sorted(diagnostics)[:100]])
     while len(used) < target and kinds:
         remaining = target - len(used)
         kind = min(kinds, key=lambda item: Fraction(distribution[item] + (2 if item == "match" else 1), weights[item]))
@@ -91,11 +99,12 @@ class Exams:
         digests = {value for row in cards for side in row["options"].get("media", {}).values()
                    for value in (side.get("image"), (side.get("audio") or {}).get("digest")) if value}
         available = {digest for digest in digests if (self.library.media_path(digest)).is_file()}
-        questions, distribution = compose(cards, settings, available)
+        quality = {}
+        questions, distribution = compose(cards, settings, available, quality)
         snapshot = {"settings": settings, "questions": questions, "version": VERSION}
         preview = {"token": sha256(encode(snapshot).encode()).hexdigest(), "cards": sum(distribution.values()),
                    "scope": len(cards), "questions": len(questions), "distribution": distribution,
-                   "maximum": sum(question["maximum"] for question in questions)}
+                   "maximum": sum(question["maximum"] for question in questions), "quality": quality}
         return snapshot, preview
 
     def preview(self, settings):
@@ -164,6 +173,34 @@ class Exams:
             self.bank_access(snapshot, actor)
             return self.state(db, row, snapshot, actor, self.clock())
 
+    def compare(self, before, after, actor):
+        def comparable(db, ident):
+            row, snapshot = self.load(db, ident)
+            self.bank_access(snapshot, actor)
+            if row["status"] != "closed": raise Conflict("Porównanie wymaga oddanych testów.")
+            entries = {}
+            duplicates = set()
+            state = self.state(db, row, snapshot, actor, self.clock())
+            for question, item in zip(snapshot["questions"], state["results"]):
+                grade = item["grade"]
+                refs = question.get("refs", [])
+                if len(refs)!=1 or grade["pending"] or not grade["maximum"] or (item["issue"] or {}).get("excluded"): continue
+                key = (*refs[0],question["type"],question.get("mode"),question.get("diacritics"),question.get("language"), item["rule_version"])
+                if key in entries: duplicates.add(key)
+                entries[key] = Fraction(str(grade["points"])) / Fraction(str(grade["maximum"]))
+            return {key:value for key,value in entries.items() if key not in duplicates},len(state["results"])
+        with database(self.library.path,snapshot=True) as db:
+            old,old_count = comparable(db,before)
+            new,new_count = comparable(db,after)
+            common = old.keys() & new.keys()
+            counts = {key:0 for key in ("improved","still_wrong","worse","still_correct","partial")}
+            for key in common:
+                a,b=old[key],new[key]
+                group="improved" if b>a else "worse" if b<a else "still_correct" if b==1 else "still_wrong"
+                counts[group]+=1
+                if group=="still_wrong" and b>0: counts["partial"]+=1
+            return counts | {"common":len(common),"unmatched_before":old_count-len(common),"unmatched_after":new_count-len(common)}
+
     @staticmethod
     def bank_access(snapshot, actor):
         if snapshot.get("bank_owner") and snapshot["bank_owner"] != actor:
@@ -186,7 +223,8 @@ class Exams:
                 question = questions[data["index"]]
                 results.append({
                     "id": attempt["id"], "question_id": question["id"], "type": question["type"],
-                    "answer": data["answer"], "grade": data.get("correction", data["automatic"]), "model": question["model"],
+                    "answer": data["answer"], "grade": data.get("correction", data["automatic"]),
+                    "corrected": "correction" in data, "model": question["model"],
                     "explanation": question["explanation"], "prompt": question["prompt"], "rule_version": attempt["rule_version"],
                     "criteria": question.get("criteria") if question["type"] == "open" else None,
                     "choices": question.get("choices"), "left": question.get("left"),
@@ -323,8 +361,14 @@ class Exams:
         data = json.loads(attempt["payload_json"])
         question = snapshot["questions"][data["index"]]
         previous = data.get("correction", data["automatic"])
-        grade = reviewed_grade(question, operation["decision"], operation["criteria"], row["deadline_ms"] is not None)
-        data["correction"] = grade
+        if operation.get("undo"):
+            if "correction" not in data:
+                raise Conflict("Brak poprawki do cofnięcia.")
+            data.pop("correction")
+            grade = data["automatic"]
+        else:
+            grade = reviewed_grade(question, operation["decision"], operation["criteria"], row["deadline_ms"] is not None)
+            data["correction"] = grade
         self.exercises.update_progress(db, question, grade, previous)
         db.execute("UPDATE attempt SET payload_json=?,correct=? WHERE id=?",
                    (encode(data), int(grade["correct"]), operation["attempt_id"]))

@@ -1,13 +1,14 @@
 """Persist immutable questions, attempts and manual corrections."""
 
 import json
+from random import Random
 from uuid import uuid4
 
 from server.backup import media_key
 from server.database import database, now
 from server.grading import VERSION, evaluate, result
 from server.library import Conflict, Missing, encode
-from server.questions import FALLBACKS, build, public
+from server.questions import FALLBACKS, build, choices, public
 
 
 FILTERS = {
@@ -96,6 +97,41 @@ class Exercises:
             return {"id": ident}
         return self.library._command(actor, command, "assessment/start", settings, apply)
 
+    def start_confusion(self, actor, command, material, direction, refs):
+        from server.study_coach import comparable
+
+        def apply(db):
+            found = self.cards(db, {"set_id": material, "selected": [ref["id"] for ref in refs]})
+            cards = {card["id"]: card for card in found}
+            if len(cards) != 2 or any(ref["id"] not in cards or
+                    ref["revision"] != cards[ref["id"]]["knowledge_revision"] for ref in refs):
+                raise Conflict("Karty w tej parze si\u0119 zmieni\u0142y.")
+            active = db.execute("SELECT 1 FROM material WHERE id=? AND archived_at IS NULL", (material,)).fetchone()
+            first, second = (cards[ref["id"]] for ref in refs)
+            prompt = "back" if direction == "front" else "front"
+            if not active or any(not comparable(first[side]) or not comparable(second[side]) or
+                                 comparable(first[side]) == comparable(second[side]) for side in ("front", "back")):
+                raise Conflict("Nie mo\u017cna u\u017cy\u0107 tej pary.")
+            rng = Random(command["operation_id"])
+            questions = []
+            for index, card in enumerate((first, second, second, first), 1):
+                options = choices([{"label": item[direction]} for item in (first, second)], rng)
+                questions.append({"id": f"q{index}", "type": "choice", "direction": direction,
+                    "prompt": card[prompt], "language": card.get(prompt + "_language") or card["language"] or "pl",
+                    "maximum": 1, "mode": "strict", "diacritics": True, "multiple": False, "choices": options,
+                    "key": [option["id"] for option in options if option["label"] == card[direction]],
+                    "refs": [[card["id"], card["knowledge_revision"], direction]],
+                    "hint": "", "explanation": "", "model": card[direction]})
+            ident = str(uuid4())
+            snapshot = {"settings": {"graded": False}, "questions": questions, "version": VERSION,
+                        "confusion_set": material}
+            db.execute("""INSERT INTO session(id,subject_id,mode,status,snapshot_json,leading_device,started_at)
+                          VALUES (?,'owner','questions','active',?,?,?)""", (ident, encode(snapshot), actor, now()))
+            self.library._event(db, "study", ident)
+            return {"id": ident}
+
+        return self.library._command(actor, command, "assessment/confusion", [material, direction, refs], apply)
+
     @staticmethod
     def load(db, ident):
         session = db.execute("SELECT * FROM session WHERE id=? AND subject_id='owner' AND mode='questions'", (ident,)).fetchone()
@@ -133,7 +169,7 @@ class Exercises:
             if not graded or closed:
                 attempts.append({
                     "id": attempt["id"], "question_id": question["id"], "type": question["type"],
-                    "answer": data["answer"], "grade": grade, "model": question["model"], "explanation": question["explanation"],
+                    "answer": data["answer"], "grade": grade, "corrected": "correction" in data, "model": question["model"], "explanation": question["explanation"],
                     "prompt": question["prompt"], "criteria": question.get("criteria"), "rule_version": attempt["rule_version"],
                     "choices": question.get("choices"), "left": question.get("left"),
                 })
@@ -142,7 +178,7 @@ class Exercises:
         return {"id": session["id"], "revision": session["revision"], "position": session["position"], "total": len(questions),
                 "closed": closed, "graded": graded, "can_answer": session["leading_device"] == actor,
                 "question": None if closed else public(questions[session["position"]], graded=graded),
-                "results": attempts,
+                "results": attempts, "confusion_set": snapshot.get("confusion_set"),
                 "summary": {"points": points, "maximum": maximum, "streak": streak, "wrong": wrong, "pending": pending}
                     if reveal else None}
 
@@ -155,21 +191,38 @@ class Exercises:
 
     @classmethod
     def update_progress(cls, db, question, grade, previous=None):
-        if grade["pending"]:
+        counted = not grade["pending"]
+        old_counted = previous is not None and not previous["pending"]
+        if not counted and not old_counted:
             return
-        new = cls.contribution(question, grade)
-        before = cls.contribution(question, previous) if previous is not None else [0] * len(new)
+        zero = [0] * len(question["refs"])
+        new = cls.contribution(question, grade) if counted else zero
+        before = cls.contribution(question, previous) if old_counted else zero
         for (card, knowledge, direction), success, old in zip(question["refs"], new, before):
             if not db.execute("SELECT 1 FROM card WHERE id=?", (card,)).fetchone():
                 continue
-            if previous is None or previous["pending"]:
+            if not old_counted:
                 db.execute("""INSERT INTO study_progress(subject_id,card_id,direction,knowledge_revision,correct_count,attempt_count)
                     VALUES ('owner',?,?,?,?,1) ON CONFLICT(subject_id,card_id,direction,knowledge_revision)
                     DO UPDATE SET correct_count=correct_count+excluded.correct_count,attempt_count=attempt_count+1""",
                            (card, direction, knowledge, success))
-            elif success != old:
-                db.execute("""UPDATE study_progress SET correct_count=correct_count+? WHERE subject_id='owner'
-                             AND card_id=? AND direction=? AND knowledge_revision=?""", (success - old, card, direction, knowledge))
+            elif success != old or not counted:
+                db.execute("""UPDATE study_progress SET correct_count=max(0,correct_count+?),attempt_count=max(0,attempt_count+?)
+                             WHERE subject_id='owner' AND card_id=? AND direction=? AND knowledge_revision=?""",
+                           (success - old, int(counted) - 1, card, direction, knowledge))
+
+    def takeover(self, ident, actor, command):
+        def apply(db):
+            row, snapshot = self.load(db, ident)
+            self.require_revision(row, command)
+            if row["status"] != "active":
+                raise Conflict("To ćwiczenie zostało zakończone.")
+            db.execute("""UPDATE session SET leading_device=?,revision=revision+1,lease_revision=lease_revision+1
+                          WHERE id=?""", (actor, ident))
+            self.library._event(db, "study", ident)
+            updated, snapshot = self.load(db, ident)
+            return self.state(db, updated, snapshot, actor)
+        return self.library._command(actor, command, "assessment/takeover", ident, apply)
 
     def submit(self, ident, question_id, actor, command, answer):
         def apply(db):
@@ -195,7 +248,7 @@ class Exercises:
             return self.state(db, updated, snapshot, actor)
         return self.library._command(actor, command, "assessment/answer", [ident, question_id, answer], apply)
 
-    def correct(self, ident, attempt_id, actor, command, decision, criteria, reviewer):
+    def correct(self, ident, attempt_id, actor, command, decision, criteria, reviewer, undo=False):
         def apply(db):
             session, snapshot = self.load(db, ident)
             self.require_revision(session, command)
@@ -210,8 +263,14 @@ class Exercises:
             data = json.loads(attempt["payload_json"])
             question = snapshot["questions"][data["index"]]
             previous = data.get("correction", data["automatic"])
-            grade = reviewed_grade(question, decision, criteria, snapshot["settings"]["graded"])
-            data["correction"] = grade
+            if undo:
+                if "correction" not in data:
+                    raise Conflict("Brak poprawki do cofnięcia.")
+                data.pop("correction")
+                grade = data["automatic"]
+            else:
+                grade = reviewed_grade(question, decision, criteria, snapshot["settings"]["graded"])
+                data["correction"] = grade
             self.update_progress(db, question, grade, previous)
             db.execute("UPDATE attempt SET payload_json=?,correct=? WHERE id=?", (encode(data), int(grade["correct"]), attempt_id))
             db.execute("INSERT INTO assessment_correction VALUES (?,?,?,?,?,?)",
@@ -220,7 +279,7 @@ class Exercises:
             self.library._event(db, "study", ident)
             updated, _ = self.load(db, ident)
             return self.state(db, updated, snapshot, actor)
-        return self.library._command(actor, command, "assessment/correct", [ident, attempt_id, decision, criteria], apply)
+        return self.library._command(actor, command, "assessment/correct", [ident, attempt_id, decision, criteria, undo] if undo else [ident, attempt_id, decision, criteria], apply)
 
     def add_alias(self, ident, attempt_id, actor, command):
         def apply(db):

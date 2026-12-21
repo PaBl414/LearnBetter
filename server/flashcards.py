@@ -9,7 +9,7 @@ from uuid import uuid4
 from server.catalog import Catalog
 from server.database import database
 from server.library import Conflict, Missing, encode
-from server.review_scheduler import VERSION, day_bounds, schedule, utc_now
+from server.review_scheduler import algorithm, retention_setting, VERSION, day_bounds, schedule, utc_now
 
 
 DEFAULTS = {"timezone": "Europe/Warsaw", "daily_limit": 20}
@@ -37,14 +37,45 @@ class Flashcards:
     @staticmethod
     def settings(db):
         row = db.execute("SELECT timezone,daily_limit FROM flashcard_settings WHERE owner='owner'").fetchone()
-        return dict(row) if row else dict(DEFAULTS)
+        return (dict(row) if row else dict(DEFAULTS)) | retention_setting(db)
+
+    @staticmethod
+    def due_count(db, instant):
+        return db.execute("""SELECT count(*) FROM flashcard_schedule f JOIN card c
+            ON c.id=f.card_id AND c.knowledge_revision=f.knowledge_revision JOIN material m ON m.id=c.material_id
+            WHERE f.due_at<=? AND c.available=1 AND m.kind='set' AND m.trashed_at IS NULL AND m.archived_at IS NULL""",
+                          (instant.isoformat(),)).fetchone()[0]
+
+    def workload(self):
+        with database(self.library.path, snapshot=True) as db:
+            instant = self.clock()
+            config = self.settings(db)
+            end = day_bounds(instant + timedelta(days=29), config["timezone"])[1]
+            rows = db.execute("""SELECT f.* FROM flashcard_schedule f JOIN card c
+                ON c.id=f.card_id AND c.knowledge_revision=f.knowledge_revision JOIN material m ON m.id=c.material_id
+                WHERE f.due_at<? AND c.available=1 AND m.kind='set' AND m.trashed_at IS NULL
+                AND m.archived_at IS NULL ORDER BY f.due_at,c.id LIMIT 2001""", (end.isoformat(),)).fetchall()
+            totals = {}
+            for retention in (85, 90, 95):
+                count = 0
+                for row in rows[:2000]:
+                    at = max(instant, datetime.fromisoformat(row["due_at"]))
+                    memory = json.loads(row["state_json"])
+                    for _ in range(31):
+                        if at >= end:
+                            break
+                        count += 1
+                        memory = schedule(row["card_id"], memory, 3, at, retention)
+                        at = datetime.fromisoformat(memory["due"])
+                totals[retention] = count
+            return {"reviews": totals, "cards": min(len(rows), 2000), "sampled": len(rows) > 2000}
 
     def home(self):
         with database(self.library.path, snapshot=True) as db:
             settings = self.settings(db)
             active = db.execute("SELECT id,mode,scope FROM flashcard_player WHERE active=1").fetchone()
             return {"settings": settings, "active": dict(active) if active else None,
-                    "introduced": len(self.introduced(db, self.clock(), settings))}
+                    "introduced": len(self.introduced(db, self.clock(), settings)), "due": self.due_count(db, self.clock())}
 
     @staticmethod
     def introduced(db, instant, settings):
@@ -57,16 +88,30 @@ class Flashcards:
             db.execute("""INSERT INTO flashcard_settings VALUES ('owner',?,?) ON CONFLICT(owner)
                 DO UPDATE SET timezone=excluded.timezone,daily_limit=excluded.daily_limit""",
                        (settings["timezone"], settings["daily_limit"]))
+            current = retention_setting(db)
+            proposed = settings.get("retention") or current["retention"]
+            if proposed != current["retention"]:
+                current = {"retention": proposed, "retention_version": current["retention_version"] + 1}
+                db.execute("INSERT OR REPLACE INTO study_setting VALUES ('retention',?)", (encode(current),))
             self.library._event(db, "study")
-            return settings
+            return settings | current
         return self.library._command(actor, command, "flashcards/settings", settings, apply)
 
     def snapshot(self, db, set_id, origin):
         if origin:
-            row = db.execute("SELECT snapshot_json FROM session WHERE id=? AND subject_id='owner' AND mode='cards'", (origin,)).fetchone()
+            row = db.execute("""SELECT mode,status,snapshot_json FROM session WHERE id=? AND subject_id='owner'
+                             AND mode IN ('cards','game')""", (origin,)).fetchone()
             if row is None:
                 raise Missing("Brak zakresu fiszek.")
-            return json.loads(row[0])
+            snapshot = json.loads(row["snapshot_json"])
+            if row["mode"] == "cards":
+                return snapshot
+            if row["status"] != "closed" or snapshot["settings"]["game"] != "blocks":
+                raise Missing("Brak zakresu fiszek.")
+            by_answer = {(card["prompt"], card["answer"]): card["card"] for card in snapshot["pool"]}
+            ids = {error.get("card") or by_answer.get((error["prompt"], error["expected"]))
+                   for error in snapshot["state"]["errors"]}
+            return [card for card in self.snapshot(db, snapshot["settings"]["set_id"], None) if card["id"] in ids]
         if set_id:
             cards = self.catalog._cards(db, [set_id])
         else:
@@ -83,8 +128,22 @@ class Flashcards:
             active = db.execute("SELECT id FROM flashcard_player WHERE active=1").fetchone()
             if (active[0] if active else None) != args["replace"]:
                 raise Conflict("Inne urządzenie otworzyło sesję. Odśwież wybór.")
-            cards = {card["id"]: card for card in self.snapshot(db, set_id, origin)}
-            if not cards:
+            from server.study_coach import practice_batch
+            batch = practice_batch(db, origin, self.clock())
+            if batch:
+                if mode != "browse" or args.get("answer_side") != batch["direction"]:
+                    raise Conflict("Niewłaściwy kierunek lub tryb powtórki.")
+                wanted = dict(batch["cards"])
+                base = [card for card in self.snapshot(db, None, None)
+                        if wanted.get(card["id"]) == card["knowledge_revision"]]
+                order = {ident: index for index, (ident, _) in enumerate(batch["cards"])}
+                base.sort(key=lambda card: order[card["id"]])
+            else:
+                base = self.snapshot(db, set_id, origin)
+            selected = args.get("selected")
+            by_id = {card["id"]: card for card in base}
+            cards = {ident: by_id[ident] for ident in selected if ident in by_id} if selected is not None else by_id
+            if not cards and not batch:
                 raise Conflict("Brak pełnych fiszek w tym zakresie.")
             ids, ident = list(cards), str(uuid4())
             state = {"order": ids, "position": 0, "flipped": False, "offer": None, "marks": {},
@@ -93,8 +152,14 @@ class Flashcards:
             if active:
                 db.execute("UPDATE flashcard_player SET active=0,revision=revision+1 WHERE id=?", (active[0],))
                 self.library._event(db, "study", active[0])
+            scope = {"set_id": set_id, "origin": origin}
+            if args.get("answer_side"):
+                scope["answer_side"] = args["answer_side"]
+            if batch:
+                scope["batch"] = {key: batch[key] for key in ("part", "parts", "total", "next")}
+                scope["batch"]["skipped"] = len(batch["cards"]) - len(base)
             db.execute("INSERT INTO flashcard_player VALUES (?,1,?,?,?,?,NULL,1,?)",
-                       (ident, mode, encode({"set_id": set_id, "origin": origin}), encode(cards), encode(state), self.clock().isoformat()))
+                       (ident, mode, encode(scope), encode(cards), encode(state), self.clock().isoformat()))
             self.library._event(db, "study", ident)
             return {"id": ident}
         return self.library._command(actor, command, "flashcards/start", args, apply)
@@ -106,8 +171,9 @@ class Flashcards:
             raise Missing("Brak sesji fiszek.")
         return row, json.loads(row["cards_json"]), json.loads(row["state_json"])
 
-    def queue(self, db, state, cards, instant, settings):
-        days = self.introduced(db, instant, settings)
+    @staticmethod
+    def queue(db, state, cards, instant, settings):
+        days = Flashcards.introduced(db, instant, settings)
         day = day_bounds(instant, settings["timezone"])[0].isoformat()
         reserved = {row[0] for row in db.execute("SELECT card FROM offline_reservation WHERE day=? AND used=0", (day,))}
         schedules = {(row["card_id"], row["knowledge_revision"]): row for row in db.execute("""
@@ -135,9 +201,10 @@ class Flashcards:
             row, cards, state = self.load(db, ident)
             return self.describe(db, row, cards, state, actor, self.clock())
 
-    def available(self, db, row, cards, state, instant, settings):
+    @staticmethod
+    def available(db, row, cards, state, instant, settings):
         if row["mode"] == "review":
-            queue, future, schedules, introduced = self.queue(db, state, cards, instant, settings)
+            queue, future, schedules, introduced = Flashcards.queue(db, state, cards, instant, settings)
             offer = state["offer"]
             current = offer["card_id"] if offer and offer["card_id"] in queue else next(iter(queue), None)
             return current, future, schedules, introduced
@@ -150,6 +217,7 @@ class Flashcards:
             return False
         stamped = datetime.fromisoformat(offer["at"])
         return (offer["state"] == previous and timedelta(0) <= instant - stamped <= MAX_FORECAST_AGE
+                and offer.get("retention_version", 0) == settings["retention_version"]
                 and day_bounds(stamped, settings["timezone"]) == day_bounds(instant, settings["timezone"]))
 
     def describe(self, db, row, cards, state, actor, instant):
@@ -164,17 +232,20 @@ class Flashcards:
             previous = json.loads(memory["state_json"]) if memory else None
             offer = state["offer"]
             if row["mode"] == "review" and offer and offer["card_id"] == current and self.fresh_offer(offer, instant, config, previous):
-                predictions = {rating: schedule(card["id"], previous, rating, datetime.fromisoformat(offer["at"]))["due"]
+                predictions = {rating: schedule(card["id"], previous, rating, datetime.fromisoformat(offer["at"]), config["retention"])["due"]
                                for rating in range(1, 5)}
         flipped = bool(card and state["flipped"] and (row["mode"] != "review" or (
             state["offer"] and state["offer"]["card_id"] == current)))
         visible = dict(card) if card else None
+        scope = json.loads(row["scope"])
         if visible and not flipped:
-            visible.pop("front")
-            visible["options"] = {"media": {"back": card["options"].get("media", {}).get("back")}}
+            answer_side = scope.get("answer_side", "front")
+            prompt = "back" if answer_side == "front" else "front"
+            visible.pop(answer_side)
+            visible["options"] = {"media": {prompt: card["options"].get("media", {}).get(prompt)}}
         return {
             "id": row["id"], "revision": row["revision"], "active": bool(row["active"]), "mode": row["mode"],
-            "scope": json.loads(row["scope"]), "card": visible, "flipped": flipped,
+            "scope": scope, "card": visible, "flipped": flipped,
             "position": state["position"], "total": len(state["order"]), "known": list(state["marks"].values()).count("known"),
             "learning": list(state["marks"].values()).count("learning"), "ratings": state["ratings"],
             "speed": state["speed"], "auto": state["auto_owner"] == actor, "auto_running": bool(state["auto_owner"]),
@@ -203,14 +274,16 @@ class Flashcards:
                        (ident, knowledge, memory["state_json"], memory["due_at"], memory["introduced_at"], memory["algorithm"]))
 
     def rate(self, db, row, card, previous, rating, at):
+        config = retention_setting(db)
+        version = algorithm(config)
         old = dict(previous) if previous else None
-        reviewed = schedule(card["id"], json.loads(old["state_json"]) if old else None, rating, at)
+        reviewed = schedule(card["id"], json.loads(old["state_json"]) if old else None, rating, at, config["retention"])
         updated = {"state_json": encode(reviewed), "due_at": reviewed["due"],
-                   "introduced_at": old["introduced_at"] if old else at.isoformat(), "algorithm": VERSION}
+                   "introduced_at": old["introduced_at"] if old else at.isoformat(), "algorithm": version}
         self.save_memory(db, *key(card), updated)
         event = str(uuid4())
         db.execute("INSERT INTO flashcard_rating VALUES (?,?,?,?,?,?,?,?,?,NULL)",
-                   (event, row["id"], *key(card), rating, at.isoformat(), VERSION, encode(old) if old else None, encode(updated)))
+                   (event, row["id"], *key(card), rating, at.isoformat(), version, encode(old) if old else None, encode(updated)))
         return {"memory": old, "key": key(card), "rating_id": event}
 
     def change(self, ident, actor, command, operation):
@@ -268,7 +341,8 @@ class Flashcards:
                 if mode == "review" and state["flipped"]:
                     memory = memories.get(key(card))
                     state["offer"] = {"card_id": current, "at": instant.isoformat(),
-                                      "state": json.loads(memory["state_json"]) if memory else None}
+                                      "state": json.loads(memory["state_json"]) if memory else None,
+                                      "retention_version": config["retention_version"]}
             elif action == "next" and mode == "browse":
                 undo = {"state": deepcopy(state)}
                 state.update(position=state["position"] + 1, flipped=False, last=current)

@@ -16,6 +16,7 @@ from server.library_routes import Command
 class Preferences(Model):
     timezone: Annotated[str, Field(min_length=1, max_length=80)]
     daily_limit: Annotated[int, Field(ge=0, le=500)]
+    retention: Literal[85, 90, 95] | None = None
 
     @field_validator("timezone")
     @classmethod
@@ -36,11 +37,13 @@ class Scope(Model):
     set_id: UUID | None = None
     origin: UUID | None = None
     replace: UUID | None = None
+    selected: Annotated[list[UUID], Field(min_length=1, max_length=100)] | None = None
+    answer_side: Literal["front", "back"] | None = None
     seed: Annotated[int, Field(ge=0, le=2147483647)]
 
     @model_validator(mode="after")
     def check_origin(self):
-        if self.set_id and self.origin:
+        if sum(item is not None for item in (self.set_id, self.origin, self.selected)) > 1:
             raise ValueError("Choose one scope.")
         return self
 
@@ -78,21 +81,26 @@ def add_flashcards(app, library, device):
         device(request)
         return engine.home()
 
+    @app.get("/api/v1/flashcards/workload")
+    def workload(request: Request):
+        device(request)
+        return engine.workload()
+
     @app.post("/api/v1/flashcards/settings")
     def settings(request: Request, body: Configure):
-        actor = device(request, edit=True)["id"]
+        actor = device(request, edit=True)["session_id"]
         return handled(engine.configure, actor, body.envelope(), body.settings.model_dump(mode="json"))
 
     @app.post("/api/v1/flashcards")
     def start(request: Request, body: Start):
-        actor = device(request)["id"]
+        actor = device(request)["session_id"]
         return handled(engine.start, actor, body.envelope(), body.scope.model_dump(mode="json"))
 
     @app.get("/api/v1/flashcards/{ident}")
     def session(request: Request, ident: UUID):
-        return handled(engine.view, str(ident), device(request)["id"])
+        return handled(engine.view, str(ident), device(request)["session_id"])
 
     @app.post("/api/v1/flashcards/{ident}/action")
     def action(request: Request, ident: UUID, body: Change):
-        actor = device(request)["id"]
+        actor = device(request)["session_id"]
         return handled(engine.change, str(ident), actor, body.envelope(), body.operation.model_dump(mode="json"))

@@ -47,7 +47,34 @@ def protected(given, expected):
     )
 
 
+CHEMICAL_TOKEN = re.compile(r"(?:[A-Z][a-z]?){1,6}(?:[0-9]+)?$")
+
+
+def wrong_formula_case(given, expected):
+    return (given != expected and given.casefold() == expected.casefold() and " " not in expected
+            and bool(CHEMICAL_TOKEN.fullmatch(expected)))
+
+
+def explain(given, expected, *, typo=False):
+    if typo:
+        return "accepted_typo"
+    left, right = str(given).strip(), str(expected).strip()
+    if wrong_formula_case(left, right):
+        return "case"
+    parsed_left, parsed_right = number(left, "pl"), number(right, "pl")
+    if parsed_left is not None and parsed_right is not None:
+        if parsed_left[0] == parsed_right[0] and parsed_left[1] != parsed_right[1]:
+            return "unit"
+        if parsed_left[0] != 0 and parsed_left[0] == -parsed_right[0]:
+            return "sign"
+    if left and right and SequenceMatcher(None, left, right).ratio() >= 0.4 and left.casefold() in right.casefold():
+        return "fragment"
+    return "different"
+
+
 def compare(given, correct, mode, diacritics):
+    if mode == "strict" and wrong_formula_case(given.strip(), correct.strip()):
+        return "no"
     literal = text(given, mode, diacritics)
     target = text(correct, mode, diacritics)
     if literal == target and target:
@@ -94,7 +121,7 @@ def evaluate(question, given):
     maximum = question["maximum"]
     empty = given is None or given == [] or given == {} or (isinstance(given, str) and not given.strip())
     if empty:
-        return result(0, maximum, "empty")
+        return result(0, maximum, "empty", reason="fragment")
     if kind in {"choice", "truth", "image-choice", "diagram"}:
         correct = isinstance(given, list) and all(isinstance(item, str) for item in given) and (
             set(given) == set(key) and len(given) == len(set(given)))
@@ -117,10 +144,15 @@ def evaluate(question, given):
             correct = parsed is not None and parsed[1] == key["unit"] and (
                 parsed[0] == expected if tolerance == 0 else abs(parsed[0] - expected) <= tolerance
             )
-        return result(int(correct), maximum, "relative" if key["relative"] else "absolute")
+        expected_text = str(key["value"]) + (" " + key["unit"] if key["unit"] else "")
+        actual = given if isinstance(given, str) else ""
+        return result(int(correct), maximum, "relative" if key["relative"] else "absolute",
+                      **({} if correct else {"reason": explain(actual, expected_text), "diff": difference(actual, expected_text)}))
     if kind == "formula":
         correct = isinstance(given, str) and text(given, "literal") == text(key, "literal")
-        return result(int(correct), maximum, "formula", diff=difference(given if isinstance(given, str) else "", key))
+        actual = given if isinstance(given, str) else ""
+        return result(int(correct), maximum, "formula", diff=difference(actual, key),
+                      **({} if correct else {"reason": explain(actual, key)}))
     if kind == "open":
         return result(0, maximum, "rubric", pending=isinstance(given, str) and bool(given.strip()))
 
@@ -130,16 +162,16 @@ def evaluate(question, given):
     if kind == "cloze":
         answers = given if isinstance(given, list) else []
         if len(answers) != len(groups):
-            return result(0, maximum, mode)
+            return result(0, maximum, mode, reason="fragment")
     elif key.get("all"):
         answers = given if isinstance(given, list) else [given] if len(groups) == 1 else []
         if len(answers) != len(groups):
-            return result(0, maximum, mode)
+            return result(0, maximum, mode, reason="fragment")
     else:
         answers = [given]
 
     if not all(isinstance(answer, str) and answer.strip() for answer in answers):
-        return result(0, maximum, "empty")
+        return result(0, maximum, "empty", reason="fragment")
     if kind != "cloze" and key.get("all") and not key.get("ordered"):
         states = [[{compare(answer, target, mode, marks) for target in group} for group in groups] for answer in answers]
         def exact_assignment(allowed):
@@ -165,5 +197,9 @@ def evaluate(question, given):
     pending = "review" in states and "no" not in states
     correct = all(state in {"match", "typo"} for state in states)
     rule = "tolerant-typo" if correct and "typo" in states else mode
+    index = next((i for i, state in enumerate(states) if state in {"no", "typo"}), 0)
+    expected = max(groups[index], key=lambda target: SequenceMatcher(None, answers[index], target).ratio())
     return result(maximum if correct else 0, maximum, rule, pending=pending,
-                  diff=difference(answers[0], groups[0][0]))
+                  diff=difference(answers[index], expected),
+                  **({"reason": explain(answers[index], expected, typo=rule == "tolerant-typo")}
+                     if not pending and (not correct or rule == "tolerant-typo") else {}))

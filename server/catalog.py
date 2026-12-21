@@ -15,7 +15,31 @@ class Catalog:
     def __init__(self, library):
         self.library = library
 
-    def browse(self, query, view, folder, tag, kind, language, since, progress, sort):
+    def import_matches(self, destination, rows):
+        wanted = {}
+        for row in rows:
+            for front in (row["front"], row.get("front_without_number")):
+                if front and front.strip() and row["back"].strip():
+                    wanted.setdefault(front, set()).add(row["back"])
+        matches = {}
+        if wanted:
+            with database(self.library.path, snapshot=True) as db:
+                records = db.execute("""SELECT c.front,c.back,m.id,m.title FROM card c
+                     JOIN material m ON m.id=c.material_id
+                     WHERE m.id<>? AND m.kind='set' AND m.trashed_at IS NULL AND c.available=1
+                       AND c.front COLLATE BINARY IN (SELECT value FROM json_each(?))
+                     ORDER BY m.id,c.position""", (destination, encode(list(wanted))))
+                for front, back, ident, title in records:
+                    group = matches.setdefault(front, {"exact": {}, "examples": {}})
+                    item = {"id": ident, "title": title}
+                    if back in wanted[front]:
+                        group["exact"].setdefault(back, item)
+                    if len(group["examples"]) < 2:
+                        group["examples"].setdefault(back, item)
+        return matches
+
+    @staticmethod
+    def filters(query, view, folder, tag, kind, language, since, progress):
         conditions = [{
             "active": "m.trashed_at IS NULL AND m.archived_at IS NULL",
             "archive": "m.trashed_at IS NULL AND m.archived_at IS NOT NULL",
@@ -39,13 +63,61 @@ class Catalog:
                 WHERE c.material_id=m.id AND c.available=1 AND p.subject_id='owner' AND p.attempt_count>0
                 AND p.knowledge_revision=c.knowledge_revision)"""
             conditions.append(learned if progress == "started" else f"NOT {learned}")
+        return " AND ".join(conditions), arguments
+
+    @staticmethod
+    def card_snippet(text, query, literal):
+        if literal:
+            start = text.index(query)
+            end = start + len(query)
+        else:
+            offsets, parts = [], []
+            for index, character in enumerate(text):
+                value = fold(character)
+                parts.append(value)
+                offsets.extend([index] * len(value))
+            match = "".join(parts).index(query)
+            start, end = offsets[match], offsets[match + len(query) - 1] + 1
+            while end < len(text) and not fold(text[end]):
+                end += 1
+        before, after = max(0, start - 48), min(len(text), end + 72)
+        return {"before": ("…" if before else "") + text[before:start],
+                "match": text[start:end], "after": text[end:after] + ("…" if after < len(text) else "")}
+
+    def card_search(self, query, view, folder, tag, kind, language, since, progress, page, literal):
+        where, args = self.filters(query, view, folder, tag, kind, language, since, progress)
+        if not query.strip() or not (query.strip() if literal else args["q"]):
+            return {"items": [], "more": False}
+        args.update(needle=query.strip() if literal else args["q"], offset=page * 24)
+        indexed = len(args["q"]) >= 3 and "\0" not in args["q"]
+        args["match"] = '"' + args["q"].replace('"', '""') + '"'
+        sources = ("card_substring JOIN card c ON c.rowid=card_substring.rowid" if indexed else "card c")
+        fts = " AND card_substring MATCH :match" if indexed else ""
+        front, back = ("c.front", "c.back") if literal else ("fold(c.front)", "fold(c.back)")
+        with database(self.library.path, snapshot=True) as db:
+            rows = db.execute(f"""SELECT c.id,c.material_id,m.title,
+                CASE WHEN instr({front},:needle)>0 THEN 'front' ELSE 'back' END AS side,
+                CASE WHEN instr({front},:needle)>0 THEN c.front ELSE c.back END AS text
+                FROM {sources} JOIN material m ON m.id=c.material_id
+                WHERE {where} AND m.kind='set' AND c.available=1 {fts}
+                    AND (instr({front},:needle)>0 OR instr({back},:needle)>0)
+                ORDER BY fold(m.title),m.id,c.position,c.id LIMIT 25 OFFSET :offset""", args).fetchall()
+        return {"items": [{"id": row["id"], "material_id": row["material_id"], "title": row["title"],
+                            "side": row["side"], **self.card_snippet(row["text"], args["needle"], literal)}
+                           for row in rows[:24]], "more": len(rows) > 24}
+
+    def browse(self, query, view, folder, tag, kind, language, since, progress, sort, page=None):
+        where, arguments = self.filters(query, view, folder, tag, kind, language, since, progress)
         ordering = {"recent": "updated_at DESC", "title": "fold(title)", "oldest": "updated_at"}[sort]
-        where = " AND ".join(conditions)
         # A quoted FTS phrase preserves the existing literal substring semantics.
         use_index = len(arguments["q"]) >= 3 and "\0" not in arguments["q"]
         arguments["match"] = '"' + arguments["q"].replace('"', '""') + '"'
         cards = "card_substring MATCH :match" if use_index else "(instr(cs.front,:q)>0 OR instr(cs.back,:q)>0)"
         fragments = "source_fragment_substring MATCH :match" if use_index else "instr(fs.text,:q)>0"
+        arguments["page"] = page or 1
+        tail = """SELECT * FROM numbered WHERE ordinal_page BETWEEN
+            (min(:page,max(1,(total+29)/30))-1)*30+1 AND min(:page,max(1,(total+29)/30))*30
+            ORDER BY ordinal_page""" if page is not None else "SELECT * FROM numbered ORDER BY ordinal_page"
         with database(self.library.path, snapshot=True) as db:
             materials = db.execute(f"""
                 WITH selected AS (SELECT m.* FROM material m WHERE {where}),
@@ -67,11 +139,31 @@ class Catalog:
                 ), ranked AS (
                     SELECT *, row_number() OVER (PARTITION BY material_id ORDER BY rank, position, target) AS ordinal FROM hits
                 )
-                SELECT m.*, h.target, h.snippet, (SELECT count(*) FROM card WHERE available=1 AND material_id=m.id) AS card_count
-                FROM ranked h JOIN selected m ON m.id=h.material_id WHERE h.ordinal=1
-                ORDER BY h.rank, m.pinned DESC, {ordering}, m.id
+                , numbered AS (
+                    SELECT m.*, h.target, h.snippet, (SELECT count(*) FROM card WHERE available=1 AND material_id=m.id) AS card_count,
+                        row_number() OVER (ORDER BY h.rank,m.pinned DESC,{ordering},m.id) AS ordinal_page,
+                        count(*) OVER () AS total
+                    FROM ranked h JOIN selected m ON m.id=h.material_id WHERE h.ordinal=1
+                )
+                {tail}
                 """, arguments)
-            return {"items": as_dicts(materials),
+            from server.study_coach import review_status
+            from server.flashcards import Flashcards
+            from server.review_scheduler import utc_now
+
+            items = as_dicts(materials)
+            pagination = {}
+            total = items[0]["total"] if items else 0
+            for item in items:
+                item.pop("total")
+                item.pop("ordinal_page")
+            if page is not None:
+                page = min(page, max(1, (total + 29) // 30))
+                pagination = {"total": total, "page": page}
+                for item in items:
+                    item["tags"] = [row[0] for row in db.execute("SELECT tag_id FROM material_tag WHERE material_id=?", (item["id"],))]
+            review_status(db, items, utc_now(), self.library)
+            return {"items": items, **pagination, "timezone": Flashcards.settings(db)["timezone"],
                     "folders": as_dicts(db.execute("SELECT id,name,kind FROM folder ORDER BY fold(name),id")),
                     "tags": as_dicts(db.execute("SELECT id,name FROM tag ORDER BY fold(name),id"))}
 
@@ -83,11 +175,31 @@ class Catalog:
                 raise Missing("Brak dostępnego materiału.")
             cards = db.execute("""SELECT c.id, front, back, front_language, back_language, options_json, EXISTS(SELECT 1 FROM card_star WHERE card_id=c.id) AS starred
                 FROM card c WHERE material_id=? AND available=1 ORDER BY position""", (material_id,))
-            return {**dict(row), "cards": [dict(card) | {"options": json.loads(card["options_json"])} for card in cards],
+            origins = self.origins(db, material_id, editor)
+            return {**dict(row), "cards": [dict(card) | {"options": json.loads(card["options_json"]),
+                        "origins": origins.get(card["id"], [])} for card in cards],
                     "folders": [r[0] for r in db.execute("SELECT folder_id FROM folder_material WHERE material_id=?", (material_id,))],
                     "tags": [r[0] for r in db.execute("SELECT tag_id FROM material_tag WHERE material_id=?", (material_id,))],
                     "fragments": [] if row["kind"] == "document" else as_dicts(db.execute("""SELECT f.id,f.text FROM source_fragment f JOIN source s
                        ON s.id=f.source_id AND s.revision=f.source_revision WHERE s.material_id=? ORDER BY f.id""", (material_id,)))}
+
+    @staticmethod
+    def origins(db, material_id, editor, card_id=None):
+        origins = {}
+        for source in db.execute("""SELECT cs.card_id,s.material_id,coalesce(p.unit,json_extract(f.location_json,'$.unit'),0) AS unit,p.fragment_id,f.location_json,d.revision
+                FROM card c JOIN card_source cs ON cs.card_id=c.id
+                JOIN source_fragment f ON f.id=cs.fragment_id JOIN source s ON s.id=f.source_id
+                JOIN document_import d ON d.source_id=s.id JOIN material m ON m.id=s.material_id
+                LEFT JOIN document_piece p ON p.source_id=s.id AND p.fragment_id=coalesce(json_extract(f.location_json,'$.origin'),f.id)
+                WHERE c.material_id=? AND (? IS NULL OR c.id=?) AND m.trashed_at IS NULL AND (? OR (d.status='published' AND p.fragment_id IS NOT NULL))
+                ORDER BY p.unit,p.part,f.id""", (material_id, card_id, card_id, editor)):
+            location = json.loads(source["location_json"])
+            origins.setdefault(source["card_id"], []).append({
+                "document": source["material_id"], "fragment": source["fragment_id"],
+                **({"missing": True} if source["fragment_id"] is None else {}),
+                "page": source["unit"], "revision": location.get("document_revision", source["revision"]),
+                "start": location.get("start_offset"), "end": location.get("end_offset")})
+        return origins
 
     @staticmethod
     def _material(db, ident, include_trash=False):
@@ -171,6 +283,44 @@ class Catalog:
         if action == "delete":
             self.library.remove_unreferenced_media()
         return result
+
+    def saved_views(self):
+        with database(self.library.path, snapshot=True) as db:
+            row = db.execute("SELECT value FROM study_setting WHERE key='catalog_views'").fetchone()
+            return json.loads(row[0]) if row else []
+
+    def save_view(self, actor, command, name, filters, remove):
+        def apply(db):
+            row = db.execute("SELECT value FROM study_setting WHERE key='catalog_views'").fetchone()
+            views = json.loads(row[0]) if row else []
+            if remove:
+                views = [view for view in views if view["id"] != remove]
+            else:
+                if len(views) >= 12 or any(fold(view["name"]) == fold(name) for view in views):
+                    raise Conflict("Limit 12 widoków lub powtórzona nazwa.")
+                views.append({"id": str(uuid4()), "name": name, "filters": filters})
+            db.execute("INSERT OR REPLACE INTO study_setting VALUES ('catalog_views',?)", (encode(views),))
+            return views
+        return self._run(actor, command, "catalog/views", [name, filters, remove], apply)
+
+    def bulk_tags(self, actor, command, materials, add, remove):
+        def apply(db):
+            if not materials or len({item["id"] for item in materials}) != len(materials) or set(add) & set(remove):
+                raise Conflict("Nieprawidłowy wybór.")
+            for item in materials:
+                row = self._material(db, item["id"])
+                if row["revision"] != item["revision"]:
+                    raise Conflict("Zmieniono materiał: " + item["id"])
+            for tag in set(add) | set(remove):
+                if not db.execute("SELECT 1 FROM tag WHERE id=?", (tag,)).fetchone():
+                    raise Missing("Tag został usunięty.")
+            for item in materials:
+                ident = item["id"]
+                db.executemany("INSERT OR IGNORE INTO material_tag(material_id,tag_id) VALUES (?,?)", [(ident, tag) for tag in add])
+                db.executemany("DELETE FROM material_tag WHERE material_id=? AND tag_id=?", [(ident, tag) for tag in remove])
+                db.execute("UPDATE material SET revision=revision+1,updated_at=? WHERE id=?", (now(), ident))
+            return {"count": len(materials)}
+        return self._run(actor, command, "catalog/bulk-tags", [materials, add, remove], apply)
 
     def _cards(self, db, ids, folder=None, selected=None):
         materials = list(dict.fromkeys(ids))

@@ -9,9 +9,11 @@ from server.catalog import Catalog
 from server.database import database
 from server.editor import Editor, SetDraft
 from server.exercises import Exercises
+from server.flashcard_routes import Scope
 from server.flashcards import Flashcards, shuffled
 from server.library import Conflict, Library
 from server.review_scheduler import SCHEDULER, day_bounds
+from server.study_coach import mistakes
 
 
 class FlashcardTests(unittest.TestCase):
@@ -58,6 +60,25 @@ class FlashcardTests(unittest.TestCase):
         self.assertNotEqual(view["card"]["id"], next_card["card"]["id"])
         self.assertFalse(next_card["flipped"])
         self.assertEqual(self.engine.home()["introduced"], 0)
+
+    def test_reverse_direction_in_all_player_modes(self):
+        for mode in ("browse", "sort", "review"):
+            with self.subTest(mode=mode):
+                active = self.engine.home()["active"]
+                scope = Scope(mode=mode, seed=42, set_id=self.deck, answer_side="back",
+                              replace=active["id"] if active else None).model_dump(mode="json")
+                ident = self.engine.start("owner", self.operation(), scope)["id"]
+                view = self.engine.view(ident, "owner")
+                self.assertIn("term", view["card"]["front"])
+                self.assertNotIn("back", view["card"])
+                self.assertEqual(set(view["card"]["options"]["media"]), {"front"})
+                shown = self.change(view, "flip")
+                self.assertIn("definition", shown["card"]["back"])
+                self.assertEqual(self.engine.view(ident, "phone"), shown)
+                if mode == "review":
+                    self.change(shown, "rate", rating=1)
+                    with database(self.library.path) as db:
+                        self.assertEqual([item["direction"] for item in mistakes(db, self.now)["items"]], ["back"])
 
     def test_sort_round_and_undo_separate_from_memory(self):
         first = self.start("sort")

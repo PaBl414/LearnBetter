@@ -28,8 +28,8 @@ class LearningTests(unittest.TestCase):
         return {"operation_id": str(uuid4()), "installation_id": self.library.installation_id,
                 "base_revision": revision}
 
-    def start(self, mode="learn", **options):
-        settings = Settings(mode=mode, seed=42, filters={"set_id": self.deck}, options=options)
+    def start(self, mode="learn", *, minutes=None, **options):
+        settings = Settings(mode=mode, seed=42, filters={"set_id": self.deck}, options=options, minutes=minutes)
         ident = self.engine.new("laptop", self.command(0), settings.model_dump(mode="json"))["id"]
         return self.engine.view(ident)
 
@@ -52,6 +52,40 @@ class LearningTests(unittest.TestCase):
         while state["phase"] == "question":
             state = self.act(self.answer(state, correct=True), "next")
         return state
+
+    def test_time_budget_carries_active_time_across_pause_and_keeps_current_round(self):
+        state = self.start(minutes=5, familiarity="good")
+        self.assertEqual(state["budget"]["limit_ms"], 300_000)
+        paused = self.act(state, "pause", active_ms=120_000)
+        resumed = self.act(paused, "resume", actor="phone")
+        self.assertEqual(resumed["budget"]["elapsed_ms"], 120_000)
+        self.assertEqual(resumed["question"], state["question"])
+        feedback = self.act(resumed, "answer", actor="phone", question_id=resumed["question"]["id"],
+                            answer="wrong", active_ms=180_000)
+        boundary = self.act(feedback, "next", actor="phone")
+        self.assertEqual(boundary["phase"], "round")
+        self.assertEqual(boundary["budget"]["elapsed_ms"], 300_000)
+        continued = self.act(boundary, "extend", actor="phone")
+        self.assertEqual(continued["phase"], "question")
+        self.assertEqual(continued["round"], state["round"])
+        self.assertEqual(continued["position"], 2)
+
+    def test_delayed_retry_stays_pending_across_pause(self):
+        state=self.start(retry_later=True,types=["written"])
+        slot,_=self.slot(state)
+        feedback=self.answer(state,decision="wrong")
+        with database(self.library.path) as db:
+            _,snapshot=self.engine.load(db,state["id"])
+        key=slot[0]+":"+slot[1]
+        self.assertEqual(snapshot["retry_queue"][key],4)
+        state=self.act(self.act(feedback,"pause"),"resume")
+        state=self.act(state,"next")
+        for _ in range(3):
+            self.assertNotEqual(self.slot(state)[0][0],slot[0])
+            state=self.act(self.answer(state,correct=True),"next")
+        with database(self.library.path) as db:
+            _,snapshot=self.engine.load(db,state["id"])
+        self.assertEqual(snapshot["graded_count"],4)
 
     def test_eight_cards_recognition_to_writing_and_retry(self):
         state = self.start()

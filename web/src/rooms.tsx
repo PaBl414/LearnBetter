@@ -1,27 +1,35 @@
+import "./workspaceModules.css";
 import { randomUUID } from "./uuid";
-import type { GemEffect, PresentGemEffect } from "./gemSwap";
-import { useState, type FormEvent } from "react";
+import type { MoveEffect, PresentMove } from "./gameMoves";
+import { useEffect, useState, type FormEvent } from "react";
 import { Link, useNavigate, useParams } from "react-router-dom";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { api, envelope, type Material, type Settings } from "./api";
+import { api, HttpError, envelope, type Material, type Settings } from "./api";
 import { AudioClip, Picture, Rich, type Clip, type Media } from "./cardMedia";
-import { SharedGame, type GameState } from "./games";
+import { BlockModeSelect, SharedGame, type GameState } from "./games";
+import { BlockResult } from "./blockResult";
+import { GameStudyResult, type StudyResult } from "./gameStudyResult";
+import type { BlockMode } from "./blockModes";
 import type { Translate } from "./i18n";
 
 type Props = { settings: Settings; t: Translate; offline: boolean };
 type Group = { id: string; name: string; coauthor: number; folders: {id: string; name: string}[];
   sets: {id: string; title: string; folder_id?: string; cards?: {front:string;back:string}[]}[] };
 type GroupReport = {
+  summary?: { participants: number; attempts: number; correct: number } | null;
   activities: {code:string;participant:string;title:string;name:string;attempts:number;correct:number;
     seconds:number;points:number;finished:boolean}[];
   concepts: {question:string;attempts:number;correct:number}[];
 };
-type Member = { id: string; name: string; team?: string; membership: string; online: boolean;
+type Member = { id: string; name: string; team?: string; membership: string; online: boolean; ready?: boolean;
   reserved: number; points: number; position: number; streak: number };
 type Question = { prompt: string; type: string; image?: Media; audio?: Clip; choices?: { id: string; label?: string; image?: string }[] };
 type Room = { code: string; title: string; status: string; mode: string; membership?: string; me?: string;
+  group_membership?: { report: boolean };
   members?: Member[]; locked: boolean; coauthor?: boolean; teams?: string[]; winner?: string; turn: number; scores?: Record<string, number>;
   server_time: number; round_ends: number | null; allowed?: string[] | null; question?: Question; game?: GameState;
+  block_result?: Pick<GameState, "board" | "pieces" | "errors" | "block_history">;
+  game_summary?: StudyResult;
   card?: { prompt: string; answer: string; media: { front?: Media; back?: Media } }; personal?: {
     position: number; points: number; streak: number; finished: boolean; last: boolean | null };
   poll?: { id: string; prompt: string; choices: string[]; open: boolean; totals?: number[]; voted?: boolean; discussion?: string };
@@ -44,6 +52,8 @@ export function RoomsHome({ settings, t, offline }: Props) {
   const [group, setGroup] = useState("");
   const [invitation, setInvitation] = useState("");
   const [reportOpen, setReportOpen] = useState(false);
+  const [mode, setMode] = useState<keyof typeof modes>("flashcards");
+  const [blockMode, setBlockMode] = useState<BlockMode>("classic");
   const owner = settings.role === "edit";
   const query = useQueryClient();
   const navigate = useNavigate();
@@ -68,8 +78,9 @@ export function RoomsHome({ settings, t, offline }: Props) {
     const timestamp = (key: string) => values.get(key) ? Math.floor(new Date(String(values.get(key))).getTime()/1000) : null;
     try {
       const names = String(values.get("teams") || "").split(",").map(value => value.trim()).filter(Boolean);
-      const result = await api<{code:string}>("rooms", {...envelope(settings), set_id:values.get("set"), mode:values.get("mode"),
+      const result = await api<{code:string}>("rooms", {...envelope(settings), set_id:values.get("set"), mode,
         title:values.get("title"), group_id:group || null, starts:timestamp("starts"), ends:timestamp("ends"),
+        ...(mode === "blocks" ? { block_mode: blockMode } : {}),
         ...(names.length ? {teams:names} : {})});
       void query.invalidateQueries({queryKey:["rooms"]});
       navigate("/rooms/"+result.code);
@@ -89,8 +100,9 @@ export function RoomsHome({ settings, t, offline }: Props) {
           {(chosen ? sets.filter(item => chosen.sets.some(set => set.id === item.id)) : sets)
             .map(item => <option key={item.id} value={item.id}>{item.title}</option>)}</select></label>
         <label>{t("Nazwa pokoju", "Room name")}<input name="title" maxLength={100} /></label>
-        <label>{t("Aktywność", "Activity")}<select name="mode">
+        <label>{t("Aktywność", "Activity")}<select value={mode} onChange={event => setMode(event.target.value as keyof typeof modes)}>
           {Object.entries(modes).map(([key, names]) => <option key={key} value={key}>{t(names[0], names[1])}</option>)}</select></label>
+        {mode === "blocks" && <BlockModeSelect value={blockMode} t={t} change={setBlockMode} />}
         <label>{t("Drużyny, oddzielone przecinkiem", "Teams, comma-separated")}<input name="teams" placeholder="Niebiescy, Zieloni" /></label>
         <label>{t("Od", "From")}<input type="datetime-local" name="starts" /></label>
         <label>{t("Do", "Until")}<input type="datetime-local" name="ends" /></label>
@@ -117,16 +129,20 @@ export function RoomsHome({ settings, t, offline }: Props) {
               {chosen.folders.map(item => <option key={item.id} value={item.id}>{item.name}</option>)}</select></label>
             <button disabled={offline}>{t("Udostępnij w grupie", "Share with group")}</button>
           </form>
-          <form className="catalog-form" onSubmit={event => {const data=fields(event); void change({type:"invite", group, hours:Number(data.get("hours"))});}}>
+          {!settings.session_context && <form className="catalog-form" onSubmit={event => {const data=fields(event); void change({type:"invite", group, hours:Number(data.get("hours"))});}}>
             <label>{t("Ważność zaproszenia w godzinach", "Invitation expiry in hours")}<input type="number" name="hours" defaultValue={24} min={1} max={168} /></label>
             <button disabled={offline}>{t("Utwórz zaproszenie tylko do odczytu", "Create read-only invitation")}</button>
-          </form>
-          {invitation && <a href={invitation}>{invitation}</a>}
+          </form>}
+          {!settings.session_context && invitation && <a href={invitation}>{invitation}</a>}
           <details onToggle={event=>setReportOpen(event.currentTarget.open)}>
             <summary>{t("Raport grupy","Group report")}</summary>
-            <a href={"/api/v1/groups/"+group+"/report.csv"}>{t("Pobierz raport CSV","Download CSV report")}</a>
+            {!settings.session_context && <a href={"/api/v1/groups/"+group+"/report.csv"}>{t("Pobierz raport CSV","Download CSV report")}</a>}
             {report.error&&<p role="alert">{errorText(report.error)}</p>}
-            {report.data&&<>
+            {settings.session_context && report.data && (report.data.summary ?
+              <p>{t("Uczestnicy", "Participants")} {report.data.summary.participants} · {t("Poprawne odpowiedzi", "Correct answers")} {report.data.summary.correct}/{report.data.summary.attempts}</p> :
+              <p>{t("Raport zbiorczy pojawia się po odpowiedziach co najmniej pięciu osób, które wyraziły zgodę.",
+                "The aggregate report appears once at least five consenting participants have answered.")}</p>)}
+            {!settings.session_context && report.data&&<>
               <ul>{report.data.activities.map(row=><li key={row.code+row.participant}>
                 <Link to={"/rooms/"+row.code}>{row.title}</Link>{" · "}{row.name}{" · "}
                 {row.correct}/{row.attempts}{" · "}{row.seconds}s{" · "}
@@ -193,12 +209,13 @@ export function RoomHost({settings, t, offline}: Props) {
           {item.status==="active" && <button disabled={offline} onClick={() => void send("pause")}>{t("Wstrzymaj", "Pause")}</button>}
           {activeRoom(item.status) && <button disabled={offline} onClick={() => void send("lock", {locked:!item.locked})}>{item.locked ? t("Otwórz wejścia", "Allow joins") : t("Zablokuj wejścia", "Lock joins")}</button>}
           {item.status!=="closed" && <button disabled={offline} onClick={() => void send("close")}>{t("Zamknij pokój", "Close room")}</button>}
-          <a href={"/api/v1/rooms/"+code+"/report.csv"}>{t("Raport CSV", "CSV report")}</a>
+          {!settings.session_context && <a href={"/api/v1/rooms/"+code+"/report.csv"}>{t("Raport CSV", "CSV report")}</a>}
         </div>
       </section>
       <section className="panel"><h2>{t("Uczestnicy", "Participants")}</h2>
+        {item.status==="waiting" && <p role="status">{t("Gotowi","Ready")}: {item.members?.filter(row=>row.membership==="accepted"&&row.ready).length??0}/{item.members?.filter(row=>row.membership==="accepted").length??0}</p>}
         <ul>{item.members?.filter(row => row.membership==="pending" || row.membership==="accepted").map(row => <li key={row.id} className="form-actions">
-          <strong>{row.name}</strong>{row.membership === "pending" && <button disabled={offline} onClick={() => void send("accept",{member:row.id})}>{t("Zatwierdź", "Approve")}</button>}
+          <strong>{row.name}</strong>{item.status==="waiting" && row.membership==="accepted" && <span>{row.ready?t("Gotowy","Ready"):t("Niegotowy","Not ready")}</span>}{row.membership === "pending" && <button disabled={offline} onClick={() => void send("accept",{member:row.id})}>{t("Zatwierdź", "Approve")}</button>}
           {!row.online && row.reserved > 0 && <span>{row.reserved} s</span>}
           {item.mode==="teams" && item.status!=="active" && <select aria-label={t("Drużyna", "Team")} value={row.team ?? ""} onChange={event => void send("team",{member:row.id,team:event.target.value})}>
             <option value="" disabled>{t("Przydziel", "Assign")}</option>{item.teams?.map(team => <option key={team}>{team}</option>)}</select>}
@@ -238,13 +255,14 @@ function RoomQuestion({ item, allowed, apply, source, t, locked }: {item:Questio
       <button key={row.id} disabled={locked} onClick={() => apply([row.id])}>{t("Obszar", "Region")} {index+1}</button>)
       : item.choices?.length ? item.choices.filter(row=>permitted(row.id)).map(row => <button key={row.id} disabled={locked} onClick={() => apply([row.id])}>
         {row.image ? <img width={130} src={source(row.image)} alt={row.label ?? t("Wariant obrazkowy", "Image choice")} /> : row.label}</button>)
-      : <form className="catalog-form" onSubmit={event=>{event.preventDefault(); apply(answer); setAnswer("");}}>
+      : <form className="catalog-form" onSubmit={event=>{event.preventDefault(); apply(answer);}}>
         <label>{t("Odpowiedź", "Answer")}<input required maxLength={4000} value={answer} onChange={event=>setAnswer(event.target.value)} /></label>
         <button disabled={locked}>{t("Zatwierdź", "Submit")}</button></form>}
   </section>;
 }
 
 export function GuestRoom({t}: {t:Translate}) {
+  const privateRoom = location.protocol === "http:";
   const {code}=useParams();
   const navigate=useNavigate();
   const key=["room-guest",code];
@@ -253,23 +271,48 @@ export function GuestRoom({t}: {t:Translate}) {
   const [flipped,setFlipped]=useState(false);
   const [busy,setBusy]=useState(false);
   const [transfer,setTransfer]=useState("");
+  const [pending,setPending]=useState<{operation:string;values:object;me?:string;turn:number;position:number}|null>(null);
   const [history,setHistory]=useState<{question:string;answer:string;correct:number}[]>([]);
   const room=useQuery({queryKey:key, queryFn:()=>api<Room>("rooms/"+code+"/guest"), enabled:!!code,
-    retry:false, refetchInterval:item=>!busy && item.state.data && activeRoom(item.state.data.status) ? 1600 : false});
+    retry:(count,error)=>count<4 && !(error instanceof HttpError && [401,403,404].includes(error.status)), retryDelay:count=>Math.min(8000,1000*2**count), refetchInterval:item=>!busy && item.state.data && activeRoom(item.state.data.status) ? 1600 : false});
   const item=room.data;
   const personal=item?.personal;
-  async function send(type:string, values:object={}, present?:PresentGemEffect) {
+  const revoked=room.error instanceof HttpError && [401,403,404].includes(room.error.status) && !!item;
+  useEffect(()=>{
+    if(revoked){setPending(null);setHistory([]);setTransfer("");setFlipped(false);query.removeQueries({queryKey:key});}
+    else if(pending && item && (item.membership!=="accepted"||item.me!==pending.me||item.turn!==pending.turn||personal?.position!==pending.position||item.status!=="active")) setPending(null);
+  },[revoked,item?.membership,item?.me,item?.turn,personal?.position,item?.status,pending]);
+  async function membership(action: "share" | "withdraw" | "leave") {
+    try {
+      await api("rooms/" + code + "/membership", { action });
+      if (action === "leave") {
+        setHistory([]);
+        query.removeQueries({ queryKey: key });
+        navigate("/join");
+      } else await room.refetch();
+    } catch (failure) { setError(errorText(failure)); }
+  }
+  async function send(type:string, values:object={}, present?:PresentMove, retryId?:string) {
     if(busy) return;
     setBusy(true); setError("");
+    const operation=retryId??randomUUID();
     try {
       if(present) await query.cancelQueries({queryKey:key});
-      const result=await api<{transfer?:string;accepted?:boolean;gem_effect?:GemEffect}>("rooms/"+code+"/guest",
-        {operation:randomUUID(),type,...values});
+      const result=await api<{transfer?:string;accepted?:boolean;gem_effect?:MoveEffect;block_effect?:MoveEffect}>("rooms/"+code+"/guest",
+        {operation,type,...values});
+      if(type==="answer") setPending(null);
       if(result.transfer) setTransfer(result.transfer);
       if(result.accepted===false) setError(t("Stan rundy się zmienił.", "The round has changed."));
-      if(result.gem_effect) await present?.(result.gem_effect);
+      const effect=result.gem_effect??result.block_effect;
+      if(effect) await present?.(effect);
       await query.invalidateQueries({queryKey:key});
-    } catch(failure) {setError(errorText(failure));}
+    } catch(failure) {
+      setError(errorText(failure));
+      if(type==="answer" && item && personal && !(failure instanceof HttpError && failure.status<500)){
+        setPending({operation,values,me:item.me,turn:item.turn,position:personal.position});
+      }
+      await room.refetch();
+    }
     finally {setBusy(false);}
   }
   async function join(data: FormData) {
@@ -287,20 +330,24 @@ export function GuestRoom({t}: {t:Translate}) {
     <h1 id="page-title" tabIndex={-1}>{item?.title ?? t("Dołącz do LernBetter", "Join LernBetter")}</h1>
     {error && <p role="alert">{error}</p>}
     {(!code || (!item && !room.isPending)) && <form className="panel catalog-form" onSubmit={event => void join(fields(event))}>
-      {!code ? <label>{t("Kod pokoju", "Room code")}<input name="code" required minLength={6} maxLength={6} /></label> :
+      {!code ? <label>{t("Kod pokoju", "Room code")}<input name="code" required minLength={6} maxLength={8} /></label> :
         <><label>{t("Pseudonim", "Nickname")}<input name="name" required maxLength={70} /></label>
-          <label>{t("Kod przeniesienia (opcjonalnie)", "Transfer code (optional)")}<input name="transfer" maxLength={12} /></label>
-          <p>{t("Twoje pełne odpowiedzi widzisz Ty i gospodarz. Grupa widzi postęp i wynik.", "Full answers are visible to you and the host. The group sees progress and scores.")}</p></>}
+          {!privateRoom && <label>{t("Kod przeniesienia (opcjonalnie)", "Transfer code (optional)")}<input name="transfer" maxLength={12} /></label>}
+          <p>{privateRoom ? t("Pokój widzi Twój pseudonim oraz wynik bieżącej gry.", "The room sees your nickname and current game score.") :
+            t("Twoje pełne odpowiedzi widzisz Ty i gospodarz. Grupa widzi postęp i wynik.", "Full answers are visible to you and the host. The group sees progress and scores.")}</p></>}
       <button className="primary">{t("Dołącz", "Join")}</button>
     </form>}
     {item?.membership==="pending" && <p role="status">{t("Oczekiwanie na zgodę gospodarza.", "Waiting for host approval.")}</p>}
-    {item?.membership==="accepted" && personal && <>
+    {room.isError && !revoked && item && <p role="status">{t("Przerwano połączenie. Ponawiam odczyt stanu pokoju.","Connection interrupted. Rechecking room state.")}</p>}
+    {item?.membership==="accepted" && personal && !revoked && <>
+      {item.status==="waiting" && <button disabled={busy||room.isError} aria-pressed={!!item.members?.find(row=>row.id===item.me)?.ready} onClick={()=>void send("ready",{ready:!item.members?.find(row=>row.id===item.me)?.ready})}>{item.members?.find(row=>row.id===item.me)?.ready?t("Cofnij gotowość","Not ready"):t("Jestem gotowy","I'm ready")}</button>}
+      {pending && <p role="status">{t("Nie potwierdzono odpowiedzi.","Answer not confirmed.")} <button disabled={busy||room.isError} onClick={()=>void send("answer",pending.values,undefined,pending.operation)}>{t("Ponów tę odpowiedź","Retry this answer")}</button></p>}
       <p role="status">{item.status==="active" ? t("Aktywność trwa", "Activity in progress") : item.status==="paused" ?
         t("Wstrzymano", "Paused") : item.status==="waiting" ? t("Oczekiwanie na start", "Waiting to start") : t("Zakończono", "Finished")}</p>
       {item.winner && <p>{t("Wygrywa", "Winner")} · {item.members?.find(row=>row.id===item.winner)?.name ?? item.winner}</p>}
       {item.mode==="orbits" && item.round_ends && item.status==="active" && <p>{Math.max(0,item.round_ends-item.server_time)} s</p>}
       {item.question && <RoomQuestion key={item.turn+":"+personal.position} item={item.question} allowed={item.allowed}
-        apply={answer} source={source} t={t} locked={busy} />}
+        apply={answer} source={source} t={t} locked={busy||room.isError||!!pending} />}
       {item.card && <section className="panel catalog-form">
         <Rich text={flipped ? item.card.answer : item.card.prompt} />
         {(() => {const media=item.card.media[flipped?"back":"front"];return media && <>
@@ -311,15 +358,25 @@ export function GuestRoom({t}: {t:Translate}) {
         {flipped && <div className="form-actions"><button disabled={busy} onClick={()=>answer(true)}>{t("Umiem", "Know it")}</button>
           <button disabled={busy} onClick={()=>answer(false)}>{t("Do powtórki", "Review again")}</button></div>}
       </section>}
-      {item.game && <section className="panel"><SharedGame state={item.game} t={t} locked={busy}
+      {item.game && <section className="panel"><SharedGame state={item.game} t={t} locked={busy||room.isError}
         send={(action, values, present)=>send("game",{turn:personal.position, move:{action,...values}},present)} /></section>}
       {["pairs","orbit","blocks","gems"].includes(item.mode) && !item.game && !personal.finished && item.status==="active" &&
         <button disabled={busy} onClick={()=>void send("game",{turn:0})}>{t("Uruchom grę", "Start game")}</button>}
       {personal.finished && <p role="status">{t("Ukończono aktywność.", "Activity completed.")}</p>}
+      {item.game_summary && <GameStudyResult result={item.game_summary} pairs={item.mode === "pairs"} t={t} />}
+      {item.block_result && <BlockResult result={item.block_result} t={t} />}
       {personal.last !== null && <p role="status">{personal.last ? t("Poprawna odpowiedź", "Correct answer") : t("Błąd", "Incorrect")}</p>}
       <Poll room={item} t={t} vote={index=>void send("vote",{index})} />
       <section className="panel"><h2>{t("Wyniki", "Scores")}</h2><Score room={item} t={t} /></section>
-      {activeRoom(item.status) && <button disabled={busy} onClick={()=>void send("transfer")}>{t("Przenieś do innego urządzenia", "Move to another device")}</button>}
+      {!privateRoom && activeRoom(item.status) && <button disabled={busy} onClick={()=>void send("transfer")}>{t("Przenieś do innego urządzenia", "Move to another device")}</button>}
+      {item.group_membership && <section className="panel catalog-form">
+        <h2>{t("Członkostwo i wyniki grupy", "Group membership and scores")}</h2>
+        <p>{t("Zgoda pozwala doliczyć Twoje odpowiedzi do zbiorczego wyniku grupy. Możesz ją cofnąć w dowolnej chwili.",
+          "Consent includes your answers in the group's aggregate score. You can withdraw it at any time.")}</p>
+        <label><input type="checkbox" checked={item.group_membership.report} onChange={event =>
+          void membership(event.target.checked ? "share" : "withdraw")} /> {t("Dodawaj moje wyniki do raportu", "Include my scores in the report")}</label>
+        <button onClick={() => void membership("leave")}>{t("Opuść grupę", "Leave group")}</button>
+      </section>}
       {transfer && <p>{t("Kod przeniesienia", "Transfer code")} · <strong>{transfer}</strong></p>}
       {item.coauthor && <form className="panel catalog-form" onSubmit={event => {
         const form=event.currentTarget;

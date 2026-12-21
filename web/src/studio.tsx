@@ -1,3 +1,4 @@
+import "./workspaceModules.css";
 import { useEffect, useRef, useState } from "react";
 import { Link, useNavigate, useParams, useSearchParams } from "react-router-dom";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
@@ -292,7 +293,7 @@ function ItemEditor({ item, ...props }: StudioProps & { item: Item }) {
   const save = () => {
     const data = item.kind === "podcast" ? { goal: (body as Podcast).goal, lines: (body as Podcast).lines, minutes: (body as Podcast).minutes } : body;
     return send("items" + (isNew ? "" : "/" + item.id), { kind: item.kind, title, body: data,
-      sources: [...new Set([...proposedSources.map(source => source.material), ...picked])] }, id => navigate("/studio/" + id));
+      sources: [...new Set([...proposedSources.filter(source=>source.status!=="unavailable").map(source => source.material), ...picked])] }, id => navigate("/studio/" + id));
   };
   const names = kindNames(t);
   const disabled = busy || offline;
@@ -303,7 +304,7 @@ function ItemEditor({ item, ...props }: StudioProps & { item: Item }) {
   return <>
     <Link to="/studio">{t("Pracownia", "Studio")}</Link>
     <h1 id="page-title" tabIndex={-1}>{item.title || names[item.kind]}</h1>
-    {!isNew && <Link to={"/assistant" + (records.length ? "?" + new URLSearchParams({ source: records[0].material }) : "")}>
+    {!isNew && <Link to={"/assistant" + (records.some(row=>row.status!=="unavailable") ? "?" + new URLSearchParams({ source: records.find(row=>row.status!=="unavailable")!.material }) : "")}>
       {t("Zapytaj asystenta o źródło", "Ask the assistant about the source")}</Link>}
     {item.stale && <p role="alert">{t("Źródło zmieniło się od utworzenia materiału. Sprawdź treść przed użyciem.",
       "A source changed after this material was prepared. Review the content before using it.")}</p>}
@@ -329,7 +330,7 @@ function ItemEditor({ item, ...props }: StudioProps & { item: Item }) {
           }}>{t("Przenieś do szkicu", "Apply to draft")}</button>
         </div> : null} />
       </section>}
-      {!update && <CreateCards {...props} item={item.id} cards={guide.sections.flatMap(section => section.cards)} />}
+      {!update && <CreateCards key={item.id+":"+item.revision} {...props} item={item.id} revision={item.revision} cards={guide.sections.flatMap(section => section.cards)} groups={guide.sections.map(section=>({heading:section.heading,cards:section.cards}))} />}
     </>}
     {item.kind === "bank" && <section className="panel catalog-form">
       <p>{bank.topic} · {bank.questions.length} {t("zadań", "questions")} · {bank.minutes} min</p>
@@ -367,7 +368,7 @@ function ItemEditor({ item, ...props }: StudioProps & { item: Item }) {
       </section>}
     </>}
     {!!records.length && <section className="panel">
-      <h2>{t("Źródła", "Sources")}</h2><Sources records={records} />
+      <h2>{t("Źródła", "Sources")}</h2><Sources records={records} t={t} />
     </section>}
   </>;
 }

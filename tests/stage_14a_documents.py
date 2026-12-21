@@ -103,6 +103,18 @@ class DocumentTests(unittest.TestCase):
                 return
         self.fail("Queue did not settle")
 
+    def test_document_search_unicode_offsets_and_review(self):
+        ident = self.upload("Tekst.txt", "😀 Łódź i Łódź".encode())
+        self.drain()
+        data = self.engine.view(ident, True)
+        hits = self.engine.search(ident, True, "Łódź", 1)
+        self.assertEqual(hits["total"], 2)
+        hit = hits["items"][0]
+        self.assertEqual((hit["start"], hit["end"]), (2, 6))
+        self.engine.edit("editor", self.command(data["revision"]), ident, hit["id"], "Łódź", reviewed=True)
+        self.assertTrue(self.engine.fragment(ident, hit["id"], True)["reviewed"])
+        self.assertEqual(self.engine.search(ident, True, "Łódź", 1)["total"], 1)
+
     def test_pdf_detects_scan_renders_original_and_resumes_after_restart(self):
         payload = mixed_pdf()
         ident = self.upload("Mieszany.pdf", payload)

@@ -1,6 +1,6 @@
 name: Windows and Linux checks
 
-on: [push, pull_request]
+on: [push, pull_request, workflow_dispatch]
 
 permissions:
   contents: read
@@ -25,17 +25,40 @@ jobs:
       - name: Install pinned dependencies
         run: |
           python -m pip --isolated install --only-binary=:all: --require-hashes -r packaging/requirements-win.lock
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           python -m pip check
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           npm.cmd --prefix web ci
       - name: Build web interface
         run: |
           npm.cmd --prefix web run build
-          node --check web/portal.js
-      - name: Test games and account registration
-        run: |
-          python -m unittest discover -s tests -p stage_13_games.py -v
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          python -m unittest discover -s tests -p 'stage_2[12]*.py' -v
+          Get-Content web/portal.js -Raw -Encoding utf8 | node --input-type=module --check
+      - name: Test learning, accounts and documentation
+        run: |
+          python -m tests.fast_suite
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python -m tests.check_doc_links
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          npm.cmd --prefix web test
+      - name: Area S and T regression checks
+        run: python -m unittest tests.test_area_s tests.test_area_t
+      - name: Smoke test on every pull request
+        if: github.event_name == 'pull_request'
+        run: python -m tests.stage_62_browser chromium --smoke --visual-dir build/visual
+      - name: Test the HTTP browser journey in Chromium
+        if: github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/tags/')
+        run: python -m tests.stage_62_browser chromium --visual-dir build/visual
+      - name: Upload visual checks
+        if: always() && (github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/tags/'))
+        uses: actions/upload-artifact@v4
+        with:
+          name: lernbetter-visual-windows
+          path: build/visual/*.png
+          if-no-files-found: warn
+      - name: Test the HTTP browser journey in Firefox
+        if: "!cancelled() && (github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/tags/'))"
+        run: python -m tests.stage_62_browser firefox
 
   linux-source-build:
     runs-on: ubuntu-24.04
@@ -55,9 +78,17 @@ jobs:
           sudo apt-get install -y python3-venv python3-tk iproute2
       - name: Set up LernBetter
         run: PYTHON=/usr/bin/python3 bash packaging/setup.sh
-      - name: Test games, accounts and Linux storage
+      - name: Test learning, accounts and documentation
         run: |
-          .venv-linux/bin/python -m unittest discover -s tests -p stage_13_games.py -v
-          .venv-linux/bin/python -m unittest discover -s tests -p 'stage_2[12]*.py' -v
-          .venv-linux/bin/python -m unittest discover -s tests -p test_linux_setup.py -v
+          .venv-linux/bin/python -m tests.fast_suite
+          .venv-linux/bin/python -m tests.check_doc_links
+          npm --prefix web test
+          node --input-type=module --check < web/portal.js
           bash -n packaging/start.sh
+      - name: Area S and T regression checks
+        run: .venv-linux/bin/python -m unittest tests.test_area_s tests.test_area_t
+      - name: Test the HTTP browser journey before release
+        if: github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/tags/')
+        run: |
+          .venv-linux/bin/python -m tests.stage_62_browser chromium
+          .venv-linux/bin/python -m tests.stage_62_browser firefox

@@ -1,3 +1,4 @@
+import { sessionFetch } from "./api";
 import { randomUUID } from "./uuid";
 import { useEffect } from "react";
 
@@ -12,7 +13,7 @@ export function useStudyActivity(path: string, enabled: boolean) {
       const current = performance.now();
       if (document.hidden || current - lastInput > 30_000 || current - lastSend < 14_000) return;
       lastSend = current;
-      void fetch("/api/v1/progress/activity", { method: "POST", headers: { "Content-Type": "application/json" },
+      void sessionFetch("progress/activity", { method: "POST", headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ session: ident, stream }) }).catch(() => undefined);
     };
     const interact = () => {

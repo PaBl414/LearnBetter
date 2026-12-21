@@ -36,6 +36,17 @@ class SharedRooms(unittest.TestCase):
         self.host(code, "start")
         return code, players
 
+    def test_lobby_readiness_is_optional_and_idempotent(self):
+        code = self.rooms.create("host", self.command(), {"set_id": self.deck, "title": "", "mode": "flashcards", "teams": ["A", "B"]})["code"]
+        token = self.rooms.join(code, "Ready")
+        member = self.rooms.view(code, actor="host")["members"][0]
+        self.host(code, "accept", member=member["id"])
+        for _ in range(2):
+            self.rooms.play(code, token, str(uuid4()), {"type":"ready", "ready":True})
+        self.assertTrue(self.rooms.view(code, actor="host")["members"][0]["ready"])
+        self.host(code, "start")
+        self.assertFalse(self.rooms.view(code, actor="host")["members"][0]["ready"])
+
     def test_simultaneous_team_turn_reconnection_and_isolation(self):
         code, players = self.room("teams", 4)
         views = [self.rooms.view(code, token=token) for token in players]
@@ -70,6 +81,43 @@ class SharedRooms(unittest.TestCase):
         self.assertEqual(self.rooms.view(code, actor="host")["status"], "paused")
         with database(self.library.path) as db:
             self.assertEqual(db.execute("SELECT count(*) FROM study_progress").fetchone()[0], 0)
+
+    def test_blocks_challenge_and_private_final_board(self):
+        code, players = self.room("blocks", 2, block_mode="challenges")
+        player, other = players
+
+        def move(action, **fields):
+            view = self.rooms.view(code, token=player)
+            self.rooms.play(code, player, str(uuid4()), {"type": "game", "turn": view["personal"]["position"],
+                            "move": {"action": action, **fields}})
+            return self.rooms.view(code, token=player)
+
+        first = move("start")
+        self.assertEqual(first["game"]["challenge"]["number"], 1)
+        for piece, cell in enumerate((16, 20, 32)):
+            failed = move("place", piece=piece, cell=cell)
+        self.assertTrue(failed["game"]["challenge"]["failed"])
+        retried = move("retry_challenge")
+        self.assertEqual(retried["game"]["board"], first["game"]["board"])
+        for piece, cell in enumerate((0, 3, 7)):
+            solved = move("place", piece=piece, cell=cell)
+        self.assertEqual(solved["game"]["phase"], "question")
+        mistaken = move("answer")
+        self.assertEqual(mistaken["game"]["phase"], "feedback")
+        with database(self.library.path, write=True) as db:
+            row = self.rooms.guest(db, code, player)
+            personal = json.loads(row["state"])
+            personal["game"]["state"]["phase"] = "done"
+            db.execute("UPDATE live_member SET state=? WHERE id=?", (json.dumps(personal), row["id"]))
+        ended = self.rooms.view(code, token=player)
+        final = ended["block_result"]
+        self.assertEqual(len(final["errors"]), 1)
+        self.assertEqual(len(final["board"]), 64)
+        self.assertEqual(ended["game_summary"]["study_summary"], {"correct": 0, "answered": 1, "cards": 1})
+        self.assertEqual(ended["game_summary"]["errors"], final["errors"])
+        for view in (self.rooms.view(code, token=other), self.rooms.view(code, actor="host")):
+            self.assertNotIn("block_result", view)
+            self.assertNotIn("game_summary", view)
 
     def test_transfer_and_read_only_group_invitation(self):
         group = self.rooms.group_action("host", self.command(), {"type": "create", "name": "Kurs", "coauthor": True})["id"]

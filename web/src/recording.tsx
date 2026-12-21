@@ -1,6 +1,6 @@
 import { randomUUID } from "./uuid";
 import { useEffect, useRef, useState } from "react";
-import { api } from "./api";
+import { api, sessionFetch } from "./api";
 import type { Translate } from "./i18n";
 
 export type MediaLanguage = "auto" | "pl" | "en";
@@ -39,7 +39,7 @@ const chunksOf = (id: string) => transaction<Chunk[]>("chunks", "readonly", tx =
 const route = (id: string) => "documents/recordings/" + id;
 
 async function sendChunk(chunk: Chunk) {
-  const response = await fetch("/api/v1/" + route(chunk.id) + "/chunks/" + chunk.index, {
+  const response = await sessionFetch(route(chunk.id) + "/chunks/" + chunk.index, {
     method: "POST", headers: { "Content-Type": "application/octet-stream" }, body: chunk.blob,
   });
   if (!response.ok) throw Error("Recording chunk upload failed");
@@ -54,8 +54,9 @@ export function LanguageSelect({ value, change, t }: { value: MediaLanguage; cha
   </select></label>;
 }
 
-export function Recorder({ installation, offline, onSaved, t }: {
+export function Recorder({ installation, offline, onSaved, t, privateMode = false }: {
   installation: string; offline: boolean; onSaved: (id: string) => void; t: Translate;
+  privateMode?: boolean;
 }) {
   const [drafts, setDrafts] = useState<Draft[]>([]);
   const [state, setState] = useState<"idle" | "starting" | "recording" | "paused" | "stopping">("idle");
@@ -67,9 +68,11 @@ export function Recorder({ installation, offline, onSaved, t }: {
   const mounted = useRef(false);
   const upload = useRef<Promise<void>>(Promise.resolve());
   const failed = useRef(false);
+  const privateDrafts = useRef(new Map<string, { draft: Draft; chunks: Chunk[] }>());
 
   async function refresh() {
-    const records = await transaction<Draft[]>("drafts", "readonly", tx => tx.objectStore("drafts").getAll());
+    const records = privateMode ? [...privateDrafts.current.values()].map(item => item.draft) :
+      await transaction<Draft[]>("drafts", "readonly", tx => tx.objectStore("drafts").getAll());
     if (mounted.current) setDrafts(records.filter(draft => draft.installation === installation).sort((a, b) => b.created - a.created));
   }
 
@@ -81,7 +84,7 @@ export function Recorder({ installation, offline, onSaved, t }: {
       if (recorder.current && recorder.current.state !== "inactive") recorder.current.stop();
       streamRef.current?.getTracks().forEach(track => track.stop());
     };
-  }, [installation]);
+  }, [installation, privateMode]);
 
   function stop() {
     if (recorder.current?.state === "inactive" || !recorder.current) return;
@@ -94,6 +97,16 @@ export function Recorder({ installation, offline, onSaved, t }: {
     setMessage("");
     try {
       if (!navigator.mediaDevices?.getUserMedia || typeof MediaRecorder === "undefined") throw Error();
+      let limit = maxBytes;
+      if (privateMode) {
+        const storage = await api<{ limit: number; used: number }>("account/storage");
+        limit = Math.min(maxBytes, storage.limit - storage.used - 4096);
+        if (limit < chunkBytes) {
+          setState("idle");
+          setMessage(t("Za mało miejsca na nagranie na koncie.", "The account has too little space for a recording."));
+          return;
+        }
+      }
       const type = ["audio/webm;codecs=opus", "audio/webm", "audio/mp4"].find(item => MediaRecorder.isTypeSupported(item));
       if (!type) throw Error();
       const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
@@ -102,7 +115,8 @@ export function Recorder({ installation, offline, onSaved, t }: {
       const current = new MediaRecorder(stream, { mimeType: type, audioBitsPerSecond: 64000 });
       const draft: Draft = { id: randomUUID(), installation, language, created: Date.now(),
         extension: type.startsWith("audio/webm") ? "webm" : "m4a" };
-      await transaction("drafts", "readwrite", tx => tx.objectStore("drafts").put(draft));
+      if (privateMode) privateDrafts.current.set(draft.id, { draft, chunks: [] });
+      else await transaction("drafts", "readwrite", tx => tx.objectStore("drafts").put(draft));
       if (!mounted.current) { stream.getTracks().forEach(track => track.stop()); return; }
       recorder.current = current;
       failed.current = offline;
@@ -113,7 +127,7 @@ export function Recorder({ installation, offline, onSaved, t }: {
       let localFailure = false;
       current.ondataavailable = ({ data }) => {
         if (!data.size || localFailure) return;
-        if (bytes + data.size > maxBytes || index + Math.ceil(data.size / chunkBytes) > 4096) {
+        if (bytes + data.size > limit || index + Math.ceil(data.size / chunkBytes) > 4096) {
           setMessage(t("Osiągnięto limit nagrania. Możesz wysłać dotychczasowe partie.", "Recording limit reached. You can upload the saved chunks."));
           stop();
           return;
@@ -123,7 +137,8 @@ export function Recorder({ installation, offline, onSaved, t }: {
           const chunk: Chunk = { id: draft.id, index: index++, blob: data.slice(offset, offset + chunkBytes) };
           writes = writes.then(async () => {
             if (localFailure) return;
-            await transaction("chunks", "readwrite", tx => tx.objectStore("chunks").put(chunk));
+            if (privateMode) privateDrafts.current.get(draft.id)?.chunks.push(chunk);
+            else await transaction("chunks", "readwrite", tx => tx.objectStore("chunks").put(chunk));
             upload.current = upload.current.then(async () => {
               if (failed.current) return;
               if (chunk.index === 0) await api(route(draft.id) + "/start", { extension: draft.extension, language: draft.language });
@@ -172,6 +187,11 @@ export function Recorder({ installation, offline, onSaved, t }: {
   }
 
   async function forget(draft: Draft) {
+    if (privateMode) {
+      privateDrafts.current.delete(draft.id);
+      await refresh();
+      return;
+    }
     await transaction(["drafts", "chunks"], "readwrite", tx => {
       tx.objectStore("chunks").delete(IDBKeyRange.bound([draft.id, 0], [draft.id, 4096]));
       return tx.objectStore("drafts").delete(draft.id);
@@ -184,7 +204,7 @@ export function Recorder({ installation, offline, onSaved, t }: {
     setMessage("");
     try {
       await upload.current;
-      const chunks = await chunksOf(draft.id);
+      const chunks = privateMode ? (privateDrafts.current.get(draft.id)?.chunks ?? []) : await chunksOf(draft.id);
       if (!chunks.length) {
         await forget(draft);
         setMessage(t("Nagranie nie zawiera dźwięku.", "The recording contains no audio."));
@@ -203,11 +223,12 @@ export function Recorder({ installation, offline, onSaved, t }: {
 
   return <section className="panel catalog-form">
     <h2>{t("Notatka z mikrofonu", "Microphone note")}</h2>
+    {privateMode && <p>{t("Pozostaw kartę otwartą do końca przesyłania nagrania.", "Keep this tab open until the recording upload finishes.")}</p>}
     <fieldset className="document-options" disabled={state !== "idle" || saving}>
       <LanguageSelect value={language} change={setLanguage} t={t} />
     </fieldset>
     <div className="form-actions">
-      {state === "idle" && <button type="button" disabled={saving} onClick={() => void start()}>{t("Nagraj", "Record")}</button>}
+      {state === "idle" && <button type="button" disabled={saving || privateMode && offline} onClick={() => void start()}>{t("Nagraj", "Record")}</button>}
       {state === "recording" && <button type="button" onClick={() => {
         recorder.current?.requestData(); recorder.current?.pause(); setState("paused");
       }}>{t("Pauza", "Pause")}</button>}

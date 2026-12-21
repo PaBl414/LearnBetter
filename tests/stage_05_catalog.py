@@ -45,6 +45,33 @@ class CatalogTests(unittest.TestCase):
         self.assertEqual(result[-1]["target"], hit_card)
         self.assertEqual(self.browse("gesla")[0]["target"], fragment)
 
+    def test_card_search_paginates_and_highlights_original_text(self):
+        material, _ = self.create("Wzory")
+        trash, _ = self.create("Ukryty", "ŁÓDŹ")
+        folder = self.catalog.structure(self.actor, self.operation(), "folder", "Chemia", None)["id"]
+        tag = self.catalog.structure(self.actor, self.operation(), "tag", "Ćwiczenia", None)["id"]
+        self.catalog.update(self.actor, self.operation(1), material, "organize", {"folders": [folder], "tags": [tag]})
+        self.catalog.update(self.actor, self.operation(1), trash, "trash", {})
+        precise = str(uuid4())
+        with database(self.library.path, write=True) as db:
+            db.executemany("INSERT INTO card(id,material_id,position,front,back) VALUES (?,?,?,?,?)",
+                           [(str(uuid4()), material, index, "Pytanie", "ŁÓDŹ " + str(index)) for index in range(4999)]
+                           + [(precise, material, 4999, "Łódź i |−3|", "Wzór")])
+        query = {"query": "lodz", "view": "active", "folder": folder, "tag": tag, "kind": "",
+                 "language": "", "since": "", "progress": "", "literal": False}
+        first = self.catalog.card_search(**query, page=0)
+        self.assertTrue(first["more"])
+        self.assertEqual(len(first["items"]), 24)
+        self.assertEqual((first["items"][0]["side"], first["items"][0]["match"]), ("back", "ŁÓDŹ"))
+        last = self.catalog.card_search(**query, page=208)
+        self.assertFalse(last["more"])
+        self.assertEqual(last["items"][-1]["id"], precise)
+        exact = self.catalog.card_search(**(query | {"query": "|−3|", "literal": True}), page=0)
+        self.assertEqual([item["id"] for item in exact["items"]], [precise])
+        self.assertFalse(self.catalog.card_search(**(query | {"query": "|-3|", "literal": True}), page=0)["items"])
+        unfiltered = self.catalog.card_search(**(query | {"folder": "", "tag": ""}), page=0)
+        self.assertTrue(all(item["material_id"] == material for item in unfiltered["items"]))
+
     def test_folder_removal_and_session_identity(self):
         material, card = self.create("Zestaw", "Treść")
         a = self.catalog.structure(self.actor, self.operation(), "folder", "A", None)["id"]

@@ -1,0 +1,644 @@
+"""Run the account learning journey over HTTP in Chromium or Firefox."""
+
+import argparse
+import asyncio
+from base64 import b64decode
+from contextlib import contextmanager, ExitStack, nullcontext, suppress
+from dataclasses import replace
+import json
+import os
+from pathlib import Path
+import shutil
+import socket
+import subprocess
+from tempfile import TemporaryDirectory
+from time import monotonic, sleep
+from urllib.request import urlopen
+from unittest.mock import patch
+
+from websockets.sync.client import connect
+from websockets.exceptions import ConnectionClosed
+
+from server.accounts import Accounts
+from server.network import LOCAL
+from server.service import Service
+
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+def available_port():
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1", 0))
+        return sock.getsockname()[1]
+
+
+def eventually(probe, ignored=()):
+    end = monotonic() + 15
+    while monotonic() < end:
+        try:
+            if result := probe():
+                return result
+        except ignored:
+            pass
+        sleep(.1)
+    raise TimeoutError("Timed out waiting for the browser.")
+
+
+def frame(stream):
+    size = bytearray()
+    while (byte := stream.read(1)) != b":":
+        if not byte:
+            raise EOFError("Firefox closed its remote connection.")
+        size.extend(byte)
+    return json.loads(stream.read(int(size)))
+
+
+@contextmanager
+def driver(engine, executable, profile, extra_args):
+    port = available_port()
+    with ExitStack() as cleanup:
+        if engine == "firefox":
+            (profile / "user.js").write_text(f'user_pref("marionette.port", {port});\n', encoding="utf-8")
+            args = ["-headless", "-no-remote", "-profile", str(profile), "-marionette"]
+        else:
+            args = ["--headless", "--no-first-run", "--disable-background-networking", "--no-proxy-server",
+                    f"--remote-debugging-port={port}", f"--user-data-dir={profile}", "about:blank"]
+        output = cleanup.enter_context((profile.parent / "browser.log").open("wb"))
+        proc = subprocess.Popen([str(executable), *args, *extra_args], stdout=output, stderr=subprocess.STDOUT)
+
+        def stop():
+            if proc.poll() is None:
+                proc.terminate()
+                try:
+                    proc.wait(timeout=8)
+                except subprocess.TimeoutExpired:
+                    proc.kill()
+                    proc.wait(timeout=5)
+            print(f"Browser exit: {proc.poll()}",flush=True)
+
+        cleanup.callback(stop)
+        serial = 0
+        if engine == "firefox":
+            client = cleanup.enter_context(eventually(
+                lambda: socket.create_connection(("127.0.0.1", port), timeout=.5), (OSError,)))
+            client.settimeout(35)
+            stream = cleanup.enter_context(client.makefile("rb"))
+            frame(stream)
+
+            def command(method, **params):
+                nonlocal serial
+                serial += 1
+                packet = json.dumps([0, serial, method, params]).encode()
+                client.sendall(str(len(packet)).encode() + b":" + packet)
+                reply = frame(stream)
+                if reply[2]:
+                    raise RuntimeError(reply[2]["message"])
+                return reply[3]
+
+            info=command("WebDriver:NewSession", capabilities={})
+            print("Browser ready: Firefox",info.get("capabilities",{}).get("browserVersion","unknown"),flush=True)
+            def choose_window(fresh=False):
+                handles=[] if fresh else command("WebDriver:GetWindowHandles")
+                if not handles:
+                    handles=[command("WebDriver:NewWindow",type="tab")["handle"]]
+                command("WebDriver:SwitchToWindow",handle=handles[0])
+            eventually(lambda:(choose_window(),True)[1],(RuntimeError,))
+            first=True
+            def navigate(url):
+                nonlocal first
+                try:
+                    command("WebDriver:Navigate",url=url)
+                except RuntimeError as error:
+                    if not first or not any(word in str(error).lower() for word in ("no such window","browsing context","discarded","window not found")):
+                        raise
+                    choose_window(fresh=True)
+                    command("WebDriver:Navigate",url=url)
+                finally:
+                    first=False
+
+            def evaluate(expression):
+                return command("WebDriver:ExecuteScript", script="return (" + expression + ");",
+                               args=[], sandbox=None)["value"]
+
+            yield evaluate, navigate, lambda: eventually(
+                lambda: (command("WebDriver:AcceptAlert"), True)[1], (RuntimeError,))
+        else:
+            def debugger_url():
+                with urlopen(f"http://127.0.0.1:{port}/json/list", timeout=.5) as response:
+                    return next((tab["webSocketDebuggerUrl"] for tab in json.load(response)
+                                 if tab["type"] == "page"), None)
+
+            client = cleanup.enter_context(connect(eventually(debugger_url, (OSError,)), proxy=None, max_size=16 * 1024 * 1024))
+            dialog = False
+
+            def command(method, **params):
+                nonlocal serial, dialog
+                serial += 1
+                client.send(json.dumps({"id": serial, "method": method, "params": params}))
+                while True:
+                    reply = json.loads(client.recv(timeout=15))
+                    if reply.get("method") == "Page.javascriptDialogOpening":
+                        dialog = True
+                    if reply.get("id") == serial:
+                        if "error" in reply:
+                            raise RuntimeError(reply["error"]["message"])
+                        return reply["result"]
+
+            command("Page.enable")
+            print("Browser ready: Chromium",command("Browser.getVersion").get("product","unknown"),flush=True)
+
+            def evaluate(expression):
+                reply = command("Runtime.evaluate", expression=expression, returnByValue=True, userGesture=True)
+                if "exceptionDetails" in reply:
+                    raise RuntimeError(reply["exceptionDetails"].get("exception", {}).get("description", "JavaScript error"))
+                return reply["result"].get("value")
+
+            def confirm():
+                nonlocal dialog
+                while not dialog:
+                    dialog = json.loads(client.recv(timeout=15)).get("method") == "Page.javascriptDialogOpening"
+                command("Page.handleJavaScriptDialog", accept=True)
+                dialog = False
+
+            try:
+                yield evaluate, lambda url: command("Page.navigate", url=url), confirm, command
+            finally:
+                with suppress(ConnectionClosed, TimeoutError):
+                    command("Browser.close")
+                with suppress(subprocess.TimeoutExpired):
+                    proc.wait(timeout=8)
+
+
+class VisualCheck:
+    def __init__(self, command, evaluate, output):
+        self.command = command
+        self.evaluate = evaluate
+        self.output = output
+        output.mkdir(parents=True, exist_ok=True)
+        self.command("Emulation.setEmulatedMedia", features=[
+            {"name": "prefers-reduced-motion", "value": "reduce"},
+            {"name": "prefers-color-scheme", "value": "light"},
+        ])
+
+    def viewport(self, width):
+        self.command("Emulation.setDeviceMetricsOverride", width=width, height=800, deviceScaleFactor=1, mobile=False)
+        eventually(lambda: self.evaluate(f"innerWidth === {width} && innerHeight === 800"))
+
+    def screenshot(self, name):
+        image = b64decode(self.command("Page.captureScreenshot", format="png")["data"], validate=True)
+        if image[:8] != b"\x89PNG\r\n\x1a\n":
+            raise AssertionError("Chromium returned invalid PNG data.")
+        (self.output / (name + ".png")).write_bytes(image)
+
+    def layout(self, selector, *, first_screen=False):
+        target = "document.querySelector(" + json.dumps(selector) + ")"
+        eventually(lambda: self.evaluate(f"Boolean({target}) && document.fonts.status === 'loaded'"))
+        if first_screen:
+            self.evaluate("scrollTo(0, 0)")
+        else:
+            self.evaluate(f"{target}.scrollIntoView({{block: 'center', behavior: 'instant'}})")
+        expected = self.evaluate(f"""(() => {{
+            const node = {target};
+            const rect = node.getBoundingClientRect();
+            const top = document.elementFromPoint(rect.left + rect.width / 2, rect.top + rect.height / 2);
+            return {{
+                fits: document.documentElement.scrollWidth <= innerWidth + 1,
+                visible: rect.width > 0 && rect.height > 0 && rect.top >= -1 && rect.bottom <= innerHeight + 1,
+                reachable: Boolean(top && node.contains(top)),
+                textFits: node.scrollWidth <= node.clientWidth + 2,
+            }};
+        }})()""")
+        if not all(expected.values()):
+            raise AssertionError(f"Visual layout at {self.evaluate('innerWidth')} px for {selector}: {expected}")
+
+    def capture(self, screen, selector, *, first_screen=False):
+        for width in (360, 768, 1280):
+            name = f"{screen}-{width}"
+            try:
+                self.viewport(width)
+                self.layout(selector, first_screen=first_screen)
+                self.screenshot(name)
+                header = (self.output / (name + ".png")).read_bytes()[:24]
+                if (int.from_bytes(header[16:20], "big"), int.from_bytes(header[20:24], "big")) != (width, 800):
+                    raise AssertionError(f"Unexpected image size in {name}.png")
+            except Exception:
+                with suppress(Exception):
+                    self.screenshot(name + "-error")
+                raise
+        print(f"PASS visual {screen}", flush=True)
+
+    def verify_occlusion(self):
+        selector = ".daily-study .primary"
+        try:
+            self.viewport(360)
+            self.layout(selector, first_screen=True)
+            self.evaluate("""(() => {
+                const rect = document.querySelector(".daily-study .primary").getBoundingClientRect();
+                const cover = document.createElement("div");
+                cover.id = "visual-test-cover";
+                Object.assign(cover.style, { position: "fixed", zIndex: "99999",
+                    left: rect.left + "px", top: rect.top + "px",
+                    width: rect.width + "px", height: rect.height + "px" });
+                document.body.append(cover);
+            })()""")
+            try:
+                self.layout(selector, first_screen=True)
+            except AssertionError as error:
+                if "'reachable': False" not in str(error):
+                    raise
+            else:
+                raise AssertionError("The visual check missed a deliberately covered action.")
+        finally:
+            self.evaluate("document.getElementById('visual-test-cover')?.remove()")
+            self.viewport(1280)
+
+    def enlarged_menu(self):
+        self.viewport(360)
+        try:
+            self.evaluate("document.documentElement.style.fontSize = '200%'")
+            self.layout(".mobile-nav button:last-child")
+            self.evaluate("document.querySelector('.mobile-nav button:last-child').click()")
+            self.layout("dialog.drawer[open] [data-dialog-focus]")
+        except Exception:
+            with suppress(Exception):
+                self.screenshot("enlarged-menu-error")
+            raise
+        finally:
+            self.evaluate("document.querySelector('dialog.drawer[open]')?.close(); document.documentElement.style.fontSize = '100%'")
+            self.viewport(1280)
+
+    def dark_board(self, selector):
+        try:
+            self.viewport(360)
+            self.evaluate("document.documentElement.dataset.theme = 'dark'; document.documentElement.dataset.motion = 'true'")
+            self.layout(selector)
+        except Exception:
+            with suppress(Exception):
+                self.screenshot("dark-board-error")
+            raise
+        finally:
+            self.evaluate("document.documentElement.dataset.theme = 'light'; document.documentElement.dataset.motion = 'true'")
+            self.viewport(1280)
+
+
+def journey(origin, browser, visual_dir=None, smoke=False, workshop=False):
+    evaluate, navigate, confirm, *protocol = browser
+    visuals = VisualCheck(protocol[0], evaluate, visual_dir) if visual_dir else None
+
+    def wait(expression):
+        try:
+            return eventually(lambda: evaluate(expression))
+        except TimeoutError as error:
+            screen = evaluate("location.pathname + ' ' + document.body.innerText.slice(0, 1100)")
+            raise AssertionError(f"{expression}\n{screen}") from error
+
+    def dom(selector):
+        return "document.querySelector(" + json.dumps(selector) + ")"
+
+    def fill(selector, value):
+        element = dom(selector)
+        wait("!!" + element)
+        evaluate(f"""(() => {{
+            const field = {element};
+            const value = Object.getOwnPropertyDescriptor(Object.getPrototypeOf(field), "value");
+            value.set.call(field, {json.dumps(value)});
+            field.dispatchEvent(new Event(field.tagName === "SELECT" ? "change" : "input", {{ bubbles: true }}));
+        }})()""")
+
+    def click(text, scope="main", tags="button, a, summary", *, dialog=False):
+        button = f"""Array.from({dom(scope)}?.querySelectorAll({json.dumps(tags)}) ?? [])
+            .find(item => item.offsetWidth && !item.matches(":disabled") && item.textContent.trim() === {json.dumps(text)})"""
+        wait("!!(" + button + ")")
+        evaluate(f"setTimeout(() => ({button})?.click(), 0)" if dialog else f"({button}).click()")
+        if dialog:
+            confirm()
+
+    def page(path):
+        navigate(origin + path)
+        wait(f"location.pathname === {json.dumps(path.split('?')[0])}")
+
+    def text_present(value):
+        wait(f"document.body.innerText.includes({json.dumps(value)})")
+
+    def answer():
+        return wait(r"""(() => {
+            const prompt = document.querySelector("main")?.innerText.match(/\b(Term|Definition) (\d)\b/);
+            return prompt && (prompt[1] === "Term" ? "Definition " : "Term ") + prompt[2];
+        })()""")
+
+    page("/")
+    if visuals: visuals.capture("portal-login", "#account-login button[value=login]")
+    click("Rejestracja")
+    if visuals: visuals.capture("portal-register", "#account-login button[value=register]")
+    fill("#account-login input[name=name]", "Learning browser test")
+    fill("#account-login input[name=password]", "local test password only")
+    click("Utwórz konto")
+    wait("!!document.querySelector('.create-button')")
+    if workshop:
+        page("/workshop")
+        click("Rozpocznij warsztat")
+        wait("location.pathname.startsWith('/workshop/')")
+        fill(".workshop-grid textarea", "Polska | Warszawa")
+        click("Rozpoznaj pary")
+        click("Dodaj propozycję")
+        wait("!!document.querySelector('.workshop-grid fieldset:nth-child(2) textarea')")
+        evaluate("""(() => {
+            const field = [...document.querySelectorAll('.workshop-grid select')].find(x=>[...x.options].some(o=>o.value==='include'));
+            const setter=Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype,'value').set;
+            setter.call(field,'include');field.dispatchEvent(new Event('change',{bubbles:true}));
+        })()""")
+        click("Sprawdź szkic")
+        click("Utwórz zestaw")
+        text_present("Zapisano zestaw")
+        click("Otwórz zestaw")
+        text_present("Polska")
+        print("PASS workshop: note → local parser → draft → review → publish",flush=True)
+        return
+
+    if visuals:
+        evaluate("document.documentElement.dataset.theme = 'light'; document.documentElement.dataset.motion = 'true'")
+        wait("document.documentElement.lang === 'pl'")
+        visuals.capture("home", ".daily-study .primary", first_screen=True)
+        visuals.verify_occlusion()
+        if not smoke: visuals.enlarged_menu()
+        click("Wklej fiszki")
+        fill("dialog[open] input", "Zestaw próbny")
+        fill("dialog[open] textarea", "Pojęcie | Definicja")
+        if not smoke:
+            evaluate("""(() => { const original=window.fetch; window.__originalPreviewFetch=original;
+                window.__previewCount=0; window.fetch=(...args)=>String(args[0]).includes('editor/import-text/preview')?
+                 (window.__previewCount++,new Promise(resolve=>setTimeout(resolve,800)).then(()=>original.apply(window,args))):original.apply(window,args); })()""")
+        click("Podgląd", "dialog[open]")
+        if not smoke:
+            wait("!!document.querySelector('dialog[open] button[aria-busy=true] .busy-indicator[data-visible=true]')")
+        text_present("Liczba fiszek: 1")
+        if not smoke:
+            wait("window.__previewCount===1")
+            evaluate("window.fetch=window.__originalPreviewFetch; delete window.__originalPreviewFetch")
+        wait("document.querySelectorAll('dialog[open] .import-sample li').length===1")
+        visuals.capture("import", "dialog[open] button.primary")
+        if not smoke: visuals.capture("import-pair", "dialog[open] .import-sample li")
+        click("Anuluj", "dialog[open]")
+    evaluate("document.querySelector('.create-button').click()")
+    fill("dialog[open] input[name=title]", "Browser deck")
+    click("Utwórz zestaw", "dialog[open]")
+    click("Edytuj zestaw")
+    click("Importuj karty")
+    fill("textarea[name=paste]", "\n".join(f"Term {i}\tDefinition {i}" for i in range(1, 4 if smoke else 50)))
+    click("Sprawdź i pokaż podgląd")
+    click("Dodaj do szkicu")
+    click("Zapisz teraz")
+    text_present("Zapisano na serwerze.")
+    wait("document.querySelectorAll('.editor-card').length === "+str(3 if smoke else 24))
+    deck = evaluate("location.pathname.split('/').pop()")
+    if visuals and not smoke:
+        evaluate("document.querySelector('.editor-card textarea').focus()")
+        wait("!!document.querySelector('.editor-card:focus-within')")
+        visuals.capture("editor-active-row", ".editor-card:focus-within textarea")
+    print("PASS registration and saved import", flush=True)
+
+    page("/learn?tab=lesson&set="+deck+"&minutes=5")
+    text_present("Twój plan")
+    wait("!![...document.querySelectorAll('main button')].find(b=>b.textContent.trim()==='Zacznij'&&!b.disabled)")
+    if visuals:visuals.capture("lesson-plan", "main button.primary")
+    click("Zacznij")
+    wait("location.pathname.startsWith('/learn/')")
+    text_present("Dlaczego to pytanie?")
+    click("Zakończ lekcję",dialog=True)
+    text_present("Wynik lekcji")
+    print("PASS lesson preview, start and result", flush=True)
+
+    if smoke:
+        page("/material/"+deck)
+        text_present("Browser deck")
+        if visuals: visuals.capture("set", "main .form-actions a.primary")
+        page("/flashcards?set="+deck+"&answer=front")
+        fill('main select:has(option[value="front"])', "back")
+        wait("location.search.includes('answer=back')")
+        click("Przeglądanie")
+        wait("document.querySelector('.flashcard-player')?.dataset.side === 'front'")
+        evaluate("document.querySelector('.flashcard-player').click()")
+        wait("document.querySelector('.flashcard-player')?.dataset.side === 'back'")
+        page("/learn?set="+deck)
+        fill("main form select","write")
+        click("Rozpocznij")
+        fill("main textarea",answer())
+        click("Sprawdź odpowiedź")
+        text_present("Poprawna odpowiedź")
+        page("/exam?set="+deck)
+        fill("main fieldset.learning-options input[type=number]","1")
+        evaluate("""(() => {
+            for (const label of document.querySelectorAll(".exam-types label")) {
+                const box=label.querySelector("input");
+                if(box.checked!==(label.textContent.trim()==="Pisemne"))box.click();
+            }
+        })()""")
+        click("Przygotuj arkusz")
+        click("Rozpocznij test")
+        if visuals:visuals.capture("exam",".exam-screen textarea")
+        fill(".exam-screen textarea",answer())
+        text_present("Odpowiedź zapisana")
+        click("Oddaj test")
+        text_present("Sprawdź przed oddaniem")
+        click("Potwierdź oddanie")
+        text_present("Wynik testu")
+        wait("document.querySelector('.exam-score')?.textContent.includes('1/1')")
+        page("/progress?tab=mistakes")
+        wait("!!document.querySelector('#page-title')")
+        if visuals:visuals.capture("mistakes","main .study-tabs button[aria-pressed=true]")
+        page("/")
+        wait("!!document.querySelector('.daily-study')")
+        page("/settings")
+        click("Wyloguj się")
+        wait("!!document.querySelector('#account-login button[value=login]:enabled')")
+        evaluate("fetch('/api/v1/preferences').then(response => { document.body.dataset.loggedOut = response.status; })")
+        wait("document.body.dataset.loggedOut === '401'")
+        print("PASS smoke: directions, answer, exam, return and logout",flush=True)
+        return
+
+    fill(".editor-find input", "Term 49")
+    wait("document.querySelector('[data-find-hit] textarea')?.value === 'Term 49'")
+    click("Edytuj wynik")
+    wait("document.activeElement.value === 'Term 49'")
+    fill("[data-find-hit] textarea", "Uncommitted marker")
+    fill(".editor-find input", "Uncommitted marker")
+    wait("document.querySelector('[data-find-hit] textarea')?.value === 'Uncommitted marker'")
+    click("Cofnij")
+    text_present("Brak trafień")
+    print("PASS search across the editor draft", flush=True)
+
+    page("/library?q=Browser&language=pl&kind=set&sort=title")
+    wait("document.querySelectorAll('.catalog-filter-chips [data-filter]').length === 2")
+    click("Wyczyść filtry")
+    wait("location.search.includes('q=Browser') && location.search.includes('sort=title') && !location.search.includes('language=') && !location.search.includes('kind=')")
+    if visuals:
+        wait("!!document.querySelector('.catalog-row .set-cover')")
+        visuals.capture("catalog", ".catalog-row .set-link")
+    evaluate("history.back()")
+    wait("document.querySelectorAll('.catalog-filter-chips [data-filter]').length === 2")
+    print("PASS filters retain search and restore from history", flush=True)
+
+    page("/flashcards?set=" + deck + "&answer=back")
+    click("Przeglądanie")
+    wait("!!document.querySelector('.flashcard-player .card-face[data-layout]')")
+    flashcards = evaluate("location.pathname")
+    if visuals:
+        visuals.capture("flashcard", ".flashcard-player")
+    wait("document.querySelector('.flashcard-player').dataset.side === 'front'")
+    evaluate("document.querySelector('.flashcard-player').click()")
+    wait("document.querySelector('.flashcard-player').dataset.side === 'back'")
+    click("Skupienie")
+    wait("document.documentElement.dataset.studyFocus === 'true' && document.activeElement.textContent.trim() === 'Zakończ skupienie'")
+    evaluate("""document.activeElement.dispatchEvent(new KeyboardEvent('keydown', {key:'Escape', bubbles:true}))""")
+    wait("document.documentElement.dataset.studyFocus === 'false' && document.activeElement.textContent.trim() === 'Skupienie'")
+    click("Popraw fiszkę")
+    wait("location.hash.endsWith('-back') && document.activeElement.id === location.hash.slice(6)")
+    click("Wróć do sesji")
+    wait("location.pathname === " + json.dumps(flashcards))
+    print("PASS flashcard focus, edit link and return to session", flush=True)
+
+    page("/learn?set=" + deck)
+    fill("main form select", "write")
+    click("Rozpocznij")
+    fill("main textarea", answer())
+    click("Sprawdź odpowiedź")
+    text_present("Poprawna odpowiedź")
+    print("PASS learning and grading", flush=True)
+
+    page("/exam?set=" + deck)
+    fill("main fieldset.learning-options input[type=number]", "1")
+    evaluate("""(() => {
+        for (const label of document.querySelectorAll(".exam-types label")) {
+            const box = label.querySelector("input");
+            if (box.checked !== (label.textContent.trim() === "Pisemne")) box.click();
+        }
+    })()""")
+    click("Przygotuj arkusz")
+    click("Rozpocznij test")
+    fill(".exam-screen textarea", answer())
+    text_present("Odpowiedź zapisana")
+    click("Oddaj test")
+    text_present("Sprawdź przed oddaniem")
+    click("Wróć do arkusza")
+    click("Oddaj test")
+    text_present("Sprawdź przed oddaniem")
+    click("Potwierdź oddanie")
+    text_present("Wynik testu")
+    wait("document.querySelector('.exam-score')?.textContent.includes('1/1')")
+    print("PASS exam autosave and score", flush=True)
+
+    page("/games?set=" + deck)
+    wait("document.querySelectorAll('.game-types .game-preview').length === 4")
+    click("Zagraj")
+    wait("document.querySelectorAll('.pair-select').length >= 4")
+    evaluate(r"""(() => {
+        const buttons = Array.from(document.querySelectorAll(".pair-select"));
+        const card = button => button.querySelector(".pair-preview").textContent.match(/\d+/)[0];
+        buttons[0].click();
+        setTimeout(() => buttons.find(button => button !== buttons[0] && card(button) === card(buttons[0])).click(), 0);
+    })()""")
+    wait("document.querySelector('.game-pairs')?.previousElementSibling.textContent.includes('Poprawna para')")
+    print("PASS game move", flush=True)
+
+    if visuals:
+        evaluate(f"""void (async () => {{
+            try {{
+                const prefs = await fetch('/api/v1/preferences').then(response => response.json());
+                const response = await fetch('/api/v1/games', {{
+                    method: 'POST',
+                    headers: {{'Content-Type': 'application/json', 'X-LernBetter-Context': prefs.session_context}},
+                    body: JSON.stringify({{operation_id: crypto.randomUUID(), installation_id: prefs.installation_id,
+                        base_revision: 0, settings: {{game: 'gems', set_id: {json.dumps(deck)}, seed: 42, static: true}}}})
+                }});
+                if (!response.ok) throw new Error('HTTP ' + response.status);
+                document.body.dataset.visualGame = (await response.json()).id;
+            }} catch (error) {{ document.body.dataset.visualGame = 'error:' + error.message; }}
+        }})()""")
+        game = wait("document.body.dataset.visualGame")
+        if game.startswith("error:"):
+            raise AssertionError(game)
+        page("/games/" + game)
+        wait("document.querySelectorAll('.game-gems [role=gridcell], .game-gems button').length === 64")
+        selector = ".game-gems button"
+        visuals.capture("gems", selector)
+        visuals.dark_board(selector)
+
+
+    page("/progress")
+    wait("!!document.querySelector('.calendar-details')")
+    wait("document.querySelectorAll('.calendar-desktop button[tabindex=0]').length === 1")
+    click("Reset danych nauki")
+    click("Sprawdź zakres resetu")
+    click("Utwórz kopię i zresetuj")
+    click("Utwórz kopię i zresetuj","dialog[open]")
+    text_present("Zapisano punkt przywracania")
+    page("/settings")
+    wait("!!document.querySelector('.appearance-preview[data-preview-theme]')")
+    text_present("Dźwięki nauki")
+    click("Wyloguj się")
+    wait("!!document.querySelector('#account-login button[value=login]:enabled')")
+    evaluate("""fetch("/api/v1/preferences").then(response => { document.body.dataset.loggedOut = response.status; })""")
+    wait("document.body.dataset.loggedOut === '401'")
+    navigate("about:blank")
+    print("PASS reset, backup and logout", flush=True)
+
+
+def find_browser(engine):
+    names = ("firefox",) if engine == "firefox" else ("google-chrome", "chromium", "chromium-browser", "msedge")
+    for name in names:
+        if binary := shutil.which(name):
+            return Path(binary)
+    windows = ("Mozilla Firefox/firefox.exe",) if engine == "firefox" else (
+        "Google/Chrome/Application/chrome.exe", "Microsoft/Edge/Application/msedge.exe")
+    for root in ("ProgramFiles", "ProgramFiles(x86)", "LOCALAPPDATA"):
+        if folder := os.environ.get(root):
+            for name in windows:
+                if (binary := Path(folder, name)).is_file():
+                    return binary
+    return None
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("engine", choices=("chromium", "firefox"))
+    parser.add_argument("--smoke",action="store_true")
+    parser.add_argument("--workshop",action="store_true")
+    parser.add_argument("--executable", type=Path)
+    parser.add_argument("--browser-arg", action="append", default=[])
+    parser.add_argument("--visual-dir", type=Path, help="Chromium screenshot output from the temporary test account")
+    args = parser.parse_args()
+    if args.visual_dir and args.engine != "chromium":
+        parser.error("--visual-dir requires Chromium.")
+    executable = args.executable.resolve() if args.executable else find_browser(args.engine)
+    if not executable or not executable.is_file():
+        parser.exit(2,f"ENVIRONMENT: {args.engine} is unavailable. Pass --executable to use an installed browser.\n")
+    if not (ROOT / "web/dist/index.html").is_file():
+        parser.error("Build the web interface before running the browser test.")
+    with TemporaryDirectory(prefix="lernbetter-browser-test-", ignore_cleanup_errors=True) as directory:
+        root = Path(directory)
+        profile = root / "profile"
+        profile.mkdir()
+        # Chromium headless can reset a transport before Proactor reports its disconnect.
+        selector = patch("uvicorn.loops.asyncio.asyncio_loop_factory", return_value=asyncio.SelectorEventLoop)
+        with selector if os.name == "nt" and args.engine == "chromium" else nullcontext():
+            service = Service(Accounts(root, key=os.urandom(32)), replace(LOCAL, port=available_port()))
+        try:
+            with driver(args.engine, executable, profile, args.browser_arg) as browser:
+                try:
+                    journey(service.listener.url,browser,args.visual_dir,smoke=args.smoke,workshop=args.workshop)
+                except Exception:
+                    if args.visual_dir and args.engine=="chromium":
+                        evaluate,_,_,command=browser
+                        with suppress(Exception):
+                            if evaluate("!!document.querySelector('#page-title') && !document.querySelector('#account-login')"):
+                                evaluate("document.querySelectorAll('input[type=password],.recovery-print').forEach(node=>node.remove())")
+                                VisualCheck(command,evaluate,args.visual_dir).screenshot("journey-error")
+                    raise
+        except (TimeoutError, RuntimeError, EOFError):
+            log = root / "browser.log"
+            if log.exists():
+                print(log.read_text(encoding="utf-8", errors="replace")[-3000:], flush=True)
+            raise
+        finally:
+            service.close()

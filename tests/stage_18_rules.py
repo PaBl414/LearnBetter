@@ -8,6 +8,7 @@ import shutil
 import subprocess
 import unittest
 
+from server.games import adjust_orbit_pace
 from server.grading import evaluate
 from server.review_scheduler import SCHEDULER, schedule
 
@@ -50,11 +51,26 @@ class Stage18Rules(unittest.TestCase):
             for answer in answers:
                 judged = evaluate(question, answer)
                 grades.append([question, answer, judged["correct"], judged["pending"]])
+        pace_vectors = []
+        for series in ([True] * 15, [False] * 12, [True, False, True, True, True, False, False]):
+            pace = {"seconds": 12, "correct": 0, "wrong": 0}
+            for passed in series:
+                expected = adjust_orbit_pace(pace, passed)
+                pace_vectors.append((pace, passed, expected))
+                pace = expected
         run = subprocess.run(["node", "--experimental-strip-types", "--input-type=module", "-e", """
             import assert from "node:assert/strict";
             import { readFileSync } from "node:fs";
             import { grade, review } from "./web/src/offlineRules.ts";
-            const {config, schedules, grades}=JSON.parse(readFileSync(0,"utf8"));
+            import { adjustOrbitPace } from "./web/src/orbitPace.ts";
+            import { gemMatches, gemSwap } from "./web/src/gemRules.ts";
+            const board = Array.from({length:64}, (_, i) => (Math.floor(i / 8) + i % 8) % 5);
+            board.splice(0, 3, 0, 0, 1);
+            board.splice(8, 3, 1, 2, 0);
+            assert.equal(gemMatches(board).size, 0);
+            assert.deepEqual([...gemMatches(gemSwap(board, 2, 10))], [0, 1, 2]);
+            const {config, schedules, grades, pace_vectors}=JSON.parse(readFileSync(0,"utf8"));
+            for (const [pace, passed, expected] of pace_vectors) assert.deepEqual(adjustOrbitPace(pace, passed), expected);
             for (const [last,rating,second,expected] of schedules) {
                 const local=review(config,last,rating,second);
                 assert.equal(local.state,expected.state);
@@ -66,6 +82,6 @@ class Stage18Rules(unittest.TestCase):
             for (const [question,answer,correct,pending] of grades) {
                 assert.deepEqual(grade(question,answer),{correct,pending}, JSON.stringify({question,answer}));
             }
-        """], cwd=ROOT, input=json.dumps({"config": SCHEDULER.to_dict(), "schedules": schedules, "grades": grades}),
+        """], cwd=ROOT, input=json.dumps({"config": SCHEDULER.to_dict(), "schedules": schedules, "grades": grades, "pace_vectors": pace_vectors}),
                              capture_output=True, text=True, timeout=30)
         self.assertEqual(run.returncode, 0, run.stderr)

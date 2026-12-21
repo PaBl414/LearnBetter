@@ -1,5 +1,5 @@
 /* Only the app shell and static assets are cached here. Study data lives in IndexedDB. */
-const shell = "lernbetter-shell-20";
+const shell = "lernbetter-shell-21";
 const offline = "/offline";
 const setup = "/offline-assets";
 const fixed = [offline, "/offline.webmanifest", "/offline-icon-192.png", "/offline-icon-512.png"];
@@ -10,11 +10,19 @@ async function prepare() {
   const assets = (await response.json()).filter(path => /^\/ui-assets\/[\w.-]+$/.test(path));
   const cache = await caches.open(shell);
   await cache.addAll([...fixed, ...assets].map(path => new Request(path, { cache: "reload" })));
+  await cache.put(setup,new Response(JSON.stringify(assets)));
 }
 
 self.addEventListener("install", event => event.waitUntil(prepare().then(() => self.skipWaiting())));
 self.addEventListener("activate", event => event.waitUntil(self.clients.claim()));
 self.addEventListener("message", event => {
+  if (event.data === "integrity") event.waitUntil((async () => {
+    const cache = await caches.open(shell);
+    const manifest = await cache.match(setup);
+    const paths = manifest ? [...fixed,...await manifest.json()] : fixed;
+    const complete = !!manifest && (await Promise.all(paths.map(path=>cache.match(path)))).every(Boolean);
+    event.ports[0]?.postMessage({version:shell,complete});
+  })().catch(()=>event.ports[0]?.postMessage({version:shell,complete:false})));
   if (event.data === "prepare") event.waitUntil(prepare().then(
     () => event.ports[0]?.postMessage(true), () => event.ports[0]?.postMessage(false)));
 });

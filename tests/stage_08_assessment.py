@@ -43,12 +43,15 @@ class GradingTests(unittest.TestCase):
         self.assertTrue(evaluate(question, "0.5 mol")["correct"])
         self.assertFalse(evaluate(question, "0.5 Mol")["correct"])
         self.assertFalse(evaluate(question, "−0,5 mol")["correct"])
+        self.assertEqual(evaluate(question, "0.5 g")["reason"], "unit")
+        self.assertEqual(evaluate(question, "-0,5 mol")["reason"], "sign")
         self.assertFalse(evaluate({**question, "language": "en"}, "0,5 mol")["correct"])
         question["key"].update(tolerance="0.05", relative=True)
         self.assertTrue(evaluate(question, "0.525 mol")["correct"])
         self.assertFalse(evaluate(question, "0.526 mol")["correct"])
         formula = {"type": "formula", "maximum": 1, "key": "CO"}
         self.assertFalse(evaluate(formula, "Co")["correct"])
+        self.assertEqual(evaluate(formula, "Co")["reason"], "case")
         self.assertTrue(evaluate(formula, "CO")["correct"])
         self.assertEqual(evaluate(formula, " ")["rule"], "empty")
 

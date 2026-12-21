@@ -110,7 +110,7 @@ def assessment(snapshot, mode, record, row):
         return question, grade, record["round"], record.get("helped", False), writing
     if "index" in record and "questions" in snapshot:
         question = snapshot["questions"][record["index"]]
-        settings = snapshot["settings"]
+        settings = snapshot.get("settings", {})
         if mode == "exam" and grade["rule"] == "empty":
             return None
         return question, grade, 0, False, "written" in settings.get("weights", {})
@@ -119,6 +119,28 @@ def assessment(snapshot, mode, record, row):
         return {"refs": [[row["card_id"], row["knowledge_revision"], "legacy"]], "type": "selection"}, {
             "correct": bool(row["correct"]), "pending": False, "rule": "legacy"}, 0, True, False
     return None
+
+
+class AttemptIndex:
+    """Request-local projection. Shared goals reuse decoded attempts in row order."""
+    def __init__(self, spans):
+        self.spans = spans
+        self.entries = []
+        self.by_card = defaultdict(list)
+
+    def add(self, entry):
+        index = len(self.entries)
+        self.entries.append(entry)
+        for card in {ref[0] for ref in entry[2]["refs"]}:
+            self.by_card[card].append(index)
+
+    def for_cards(self, cards):
+        if self.by_card.keys() <= cards.keys():
+            yield from self.entries
+            return
+        indexes = {index for card in cards for index in self.by_card.get(card, ())}
+        for index in sorted(indexes):
+            yield self.entries[index]
 
 
 class ProgressReport:
@@ -152,19 +174,15 @@ class ProgressReport:
             grouped[row["session_id"]].append((row["start_ms"], row["end_ms"]))
         return {ident: merge_spans(spans) for ident, spans in grouped.items()}
 
-    def compute(self, db, filters, direction, *, full=True, history_limit=60):
-        cards, flags = self.cards(db, filters)
-        card_index = {card["id"]: card for card in cards}
-        wanted = ("front", "back") if direction == "both" else (direction,)
-        tracks, recent = defaultdict(Direction), defaultdict(lambda: deque(maxlen=10))
-        counted, history_counted, progress_days = set(), set(), defaultdict(Counter)
-        log = deque(maxlen=history_limit)
-        series, best_series, last_kind = 0, 0, None
-        zone = self.timezone(db)
-        today = self.clock().astimezone(zone).date()
+    def prepare_attempts(self, db, instant=None, *, card_ids=None):
         spans = self.spans(db)
+        evidence = AttemptIndex(spans)
+        for entry in self.iter_attempts(db, spans, self.timezone(db), card_ids=card_ids):
+            evidence.add(entry)
+        return evidence
+
+    def iter_attempts(self, db, spans, zone, *, card_ids=None):
         previous = {}
-        labels = {row["id"]: row["title"] for row in db.execute("SELECT id,title FROM material WHERE kind='set'")}
 
         @lru_cache(maxsize=128)
         def sheet(ident):
@@ -187,14 +205,34 @@ class ProgressReport:
             if not item:
                 continue
             question, grade, round_no, helped, writing = item
-            if grade["pending"]:
+            if grade["pending"] or (card_ids is not None and not any(ref[0] in card_ids for ref in question["refs"])):
                 continue
-            rank = (ident, round_no)
-            kind = question["type"]
             duration = sum(max(0, min(stop, end) - max(begin, start)) for begin, stop in spans.get(ident, ()))
             seconds = duration / (1000 * (references if mode == "exam" else len(question["refs"])))
             day = at.astimezone(zone).date().isoformat()
             contributions = self.exercises.contribution(question, grade)
+            yield row, record, question, grade, round_no, helped, writing, seconds, day, contributions
+
+    def compute(self, db, filters, direction, *, full=True, history_limit=60, prepared=None, instant=None):
+        instant = instant or self.clock()
+        cards, flags = self.cards(db, filters)
+        card_index = {card["id"]: card for card in cards}
+        wanted = ("front", "back") if direction == "both" else (direction,)
+        tracks, recent = defaultdict(Direction), defaultdict(lambda: deque(maxlen=10))
+        counted, history_counted, progress_days = set(), set(), defaultdict(Counter)
+        log = deque(maxlen=history_limit)
+        series, best_series, last_kind = 0, 0, None
+        zone = self.timezone(db)
+        today = instant.astimezone(zone).date()
+        spans = prepared.spans if prepared is not None else self.spans(db)
+        entries = prepared.for_cards(card_index) if prepared is not None else self.iter_attempts(db, spans, zone, card_ids=card_index)
+        today_done = set()
+        labels = {row["id"]: row["title"] for row in db.execute("SELECT id,title FROM material WHERE kind='set'")}
+
+        for row, record, question, grade, round_no, helped, writing, seconds, day, contributions in entries:
+            ident, mode = row["session_id"], row["mode"]
+            rank = (record.get("lesson_parent") or ident, 0 if record.get("lesson_item") else round_no)
+            kind = question["type"]
             for index, ((card, knowledge, side), passed) in enumerate(zip(question["refs"], contributions), 1):
                 if card not in card_index:
                     continue
@@ -212,12 +250,14 @@ class ProgressReport:
                             recent[card].append(passed)
                     elif not passed:
                         track.assess(False, helped, rank, kind, writing, seconds)
+                if current and passed and not helped and side in wanted and day == today.isoformat() and row["seq"] > mark["path_attempt"]:
+                    today_done.add(card)
                 if not full or row["seq"] <= mark["history_attempt"] or side not in (*wanted, "legacy"):
                     continue
                 progress_days[day]["attempts"] += 1
                 progress_days[day]["correct"] += passed
                 log.append({"at": row["created_at"], "day": day, "prompt": card_index[card]["front"], "direction": side,
-                            "mode": mode, "kind": kind, "correct": bool(passed), "helped": helped,
+                            "mode": "lesson-check" if record.get("lesson_parent") else "lesson" if record.get("lesson_item") else mode, "kind": kind, "correct": bool(passed), "helped": helped,
                             "version": knowledge, "current": current, "session": ident})
                 if first not in history_counted:
                     history_counted.add(first)
@@ -247,7 +287,8 @@ class ProgressReport:
         return {"cards": rows, "counts": dict(Counter(card["state"] for card in rows)),
                 "median_seconds": round(median(durations)) if durations else None, "ever_mastered": ever,
                 "days": progress_days, "history": list(reversed(log)), "today": today,
-                "current_streak": series, "best_streak": best_series, "zone": zone, "spans": spans}
+                "current_streak": series, "best_streak": best_series, "zone": zone, "spans": spans,
+                "today_done": today_done}
 
     def view(self, filters, direction):
         with database(self.library.path, snapshot=True) as db:
@@ -276,7 +317,8 @@ class ProgressReport:
         for offset in range(90):
             day = (first + timedelta(days=offset)).isoformat()
             calendar.append({"day": day, "attempts": days[day]["attempts"], "seconds": time_days.get(day, 0)})
-        return projection | {"today": today.isoformat(), "timezone": str(zone), "calendar": calendar,
+        from server.study_coach import refresh_delay
+        return projection | {"refresh_after_ms":refresh_delay(db,self.clock(),zone), "today": today.isoformat(), "timezone": str(zone), "calendar": calendar,
                              "activity_seconds": sum(time_days.values()), "day_streak": day_streak,
                              "achievements": {"first_attempt": any(day["attempts"] for day in days.values()),
                                               "first_mastery": projection["ever_mastered"] > 0,

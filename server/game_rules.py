@@ -1,6 +1,8 @@
 """Original board rules for Blocks and Gems."""
 
 from itertools import chain
+import json
+from pathlib import Path
 
 
 SIZE = 8
@@ -44,11 +46,81 @@ def place(board, piece, anchor):
         return None
     result = list(board)
     for cell in cells:
-        result[cell] = piece % COLORS + 1
+        result[cell] = piece + 1
     full = [line for line in LINES if all(result[index] for index in line)]
     for index in set(chain.from_iterable(full)):
         result[index] = 0
     return result, len(cells) + 10 * len(full), len(full)
+
+
+def draw_blocks(board, rng, mode):
+    if mode != "gentle":
+        return rng.choices(range(len(FIGURES)), k=3)
+    trial, pieces = board, []
+    for _ in range(3):
+        available = [(piece, cells) for piece, shape in enumerate(FIGURES)
+                     if (cells := [cell for cell in range(CELLS) if block_cells(trial, shape, cell)])]
+        if not available:
+            break
+        piece, cells = rng.choice(available)
+        trial, _, _ = place(trial, piece, rng.choice(cells))
+        pieces.append(piece)
+    rng.shuffle(pieces)
+    return pieces
+
+
+BLOCK_CHALLENGES = json.loads(Path(__file__).with_name("block_challenges.json").read_text(encoding="utf-8"))
+BLOCK_DAILY = json.loads(Path(__file__).with_name("block_daily.json").read_text(encoding="utf-8"))
+
+
+def daily_blocks(day):
+    seed = 2166136261
+    version = BLOCK_DAILY["version"]
+    for char in f"{version}:{day}":
+        seed = ((seed ^ ord(char)) * 16777619) & 0xFFFFFFFF
+    for attempt in range(13):
+        fallback = attempt == 12
+        index = 0 if fallback else (seed + attempt) % len(BLOCK_CHALLENGES)
+        level = BLOCK_CHALLENGES[index]
+        rows = 0 if fallback else ((seed >> 4) + attempt) % SIZE
+        cols = 0 if fallback else ((seed >> 12) + 3 * attempt) % SIZE
+        colors = (seed >> 20) % len(FIGURES)
+
+        def shifted(cell):
+            row, col = divmod(cell, SIZE)
+            return (row + rows) % SIZE * SIZE + (col + cols) % SIZE
+
+        board = [0] * CELLS
+        for cell, color in enumerate(level["board"]):
+            if color:
+                board[shifted(cell)] = (color - 1 + colors) % len(FIGURES) + 1
+        trial, cleared = board, 0
+        moves = []
+        for piece, anchor in BLOCK_DAILY["solutions"][index]:
+            cell = shifted(anchor)
+            result = place(trial, level["pieces"][piece], cell)
+            if result is None:
+                break
+            trial, _, lines = result
+            cleared += lines
+            moves.append((piece, cell))
+            if cleared >= level["goal"]:
+                return {"board": board, "pieces": list(level["pieces"]), "goal": level["goal"],
+                        "day": day, "version": version, "solution": moves}
+    raise RuntimeError("The fixed daily Blocks puzzle has no valid solution.")
+
+
+def start_daily_blocks(state, puzzle):
+    state.update(board=list(puzzle["board"]), pieces=list(puzzle["pieces"]), lines=0,
+                 challenge={"number": 1, "total": 1, "goal": puzzle["goal"], "cleared": 0,
+                            "failed": False, "startPoints": state["points"]})
+
+
+def new_block_challenge(state, index):
+    level = BLOCK_CHALLENGES[index]
+    state.update(board=list(level["board"]), pieces=list(level["pieces"]), lines=0,
+                 challenge={"number": index + 1, "total": len(BLOCK_CHALLENGES), "goal": level["goal"],
+                            "cleared": 0, "failed": False, "startPoints": state["points"]})
 
 
 def gem_matches(board):
@@ -74,18 +146,26 @@ def neighbors(first, second):
     return abs(r1 - r2) + abs(c1 - c2) == 1
 
 
-def has_swap(board):
+def gem_swap_matches(board, first, second):
+    if not (0 <= first < CELLS and 0 <= second < CELLS and neighbors(first, second)):
+        return []
+    if board[first] % COLORS == board[second] % COLORS:
+        return []
     trial = list(board)
+    trial[first], trial[second] = trial[second], trial[first]
+    return sorted(gem_matches(trial))
+
+
+def gem_hint(board):
     for first in range(CELLS):
         for second in (first + 1, first + SIZE):
-            if second >= CELLS or not neighbors(first, second) or board[first] % COLORS == board[second] % COLORS:
-                continue
-            trial[first], trial[second] = trial[second], trial[first]
-            matched = bool(gem_matches(trial))
-            trial[first], trial[second] = trial[second], trial[first]
-            if matched:
-                return True
-    return False
+            if matched := gem_swap_matches(board, first, second):
+                return {"first": first, "second": second, "cells": matched}
+    return None
+
+
+def has_swap(board):
+    return gem_hint(board) is not None
 
 
 def new_gems(rng):
@@ -117,13 +197,14 @@ def shuffle_gems(board, rng):
 
 
 def swap_gems(board, first, second, spawned, rng, *, steps=None):
-    if not neighbors(first, second):
+    matched = gem_swap_matches(board, first, second)
+    if not matched:
         return None
     board = list(board)
     board[first], board[second] = board[second], board[first]
     removed = []
     questions = 0
-    while matched := gem_matches(board):
+    while matched:
         if steps is not None:
             steps.append({"board": board.copy(), "removed": sorted(matched)})
         removed.append(len(matched))
@@ -137,8 +218,7 @@ def swap_gems(board, first, second, spawned, rng, *, steps=None):
                 fresh.append(rng.randrange(COLORS) + (COLORS if spawned % 5 == 0 else 0))
             for index, value in zip(column, fresh + kept):
                 board[index] = value
-    if not removed:
-        return None
+        matched = gem_matches(board)
     shuffled = not has_swap(board)
     if shuffled:
         board = shuffle_gems(board, rng)

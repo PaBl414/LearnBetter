@@ -70,7 +70,7 @@ def main():
             print("Aktualizacja gotowa. Uruchom LernBetter.cmd.")
         elif args.action == "rollback":
             releases.rollback()
-            print("Przywrócono poprzednie wydanie i jego bibliotekę.")
+            print("Przywrócono poprzednie wydanie razem z odpowiadającą mu generacją danych.")
         elif args.action == "uninstall":
             if input("Usunąć aplikację i zachować dane? [t/N] ").strip().lower() not in ("t", "tak"):
                 return 2

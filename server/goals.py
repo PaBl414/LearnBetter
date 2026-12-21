@@ -41,14 +41,15 @@ def make_plan(today, deadline, weekdays, remaining, measured, budget, *, sample=
     learning = available - bool(reserve)
     quota = ceil(remaining / learning) if learning else 0
     seconds = max(1, measured) if measured is not None else 90
-    capacity = budget * 60 // seconds * learning
+    daily_capacity = budget * 60 // seconds
+    capacity = daily_capacity * learning
     windows = []
     backlog = remaining
     for day in islice(available_days(today, deadline, weekdays, excluded), sample if sample is not None else learning):
         if sample is None and not backlog:
             break
         review = day == reserve
-        count = 0 if review else min(backlog, quota)
+        count = 0 if review else min(backlog, quota, daily_capacity)
         windows.append({"day": day.isoformat(), "cards": count, "minutes": ceil(count * seconds / 60), "review": review})
         backlog -= count
     if sample is None and reserve:
@@ -57,6 +58,8 @@ def make_plan(today, deadline, weekdays, remaining, measured, budget, *, sample=
             "review_day": reserve.isoformat() if reserve else None, "daily_cards": quota, "capacity": capacity,
             "seconds_per_card": seconds, "median_based": measured is not None,
             "overload": remaining > capacity, "excess_cards": max(0, remaining - capacity),
+            "missing_days": ceil(max(0, remaining - capacity) / daily_capacity) if daily_capacity else None,
+            "missing_minutes": max(0, ceil((remaining * seconds) / 60) - budget * learning),
             "days": windows, "today_available": bool(available and today.weekday() in weekdays and today not in excluded)}
 
 
@@ -117,21 +120,99 @@ class Goals:
             raise Missing("Brak celu nauki.")
         return Goals.serialize(row)
 
-    def project(self, db, goal, today, sample=30):
-        state = self.report.compute(db, goal["filters"], goal["direction"], full=False)
-        remaining = len(state["cards"]) - state["counts"].get("known", 0)
+    def project(self, db, goal, today, sample=30, *, include_work=False, prepared=None, instant=None, projections=None):
+        key = encode([goal["filters"], goal["direction"]])
+        state = projections.get(key) if projections is not None else None
+        if state is None:
+            state = self.report.compute(db, goal["filters"], goal["direction"], full=False, prepared=prepared, instant=instant)
+            if projections is not None:
+                projections[key] = state
+        work = {card["id"] for card in state["cards"] if card["state"] != "known"}
         original_start = datetime.fromisoformat(goal["created_at"]).astimezone(state["zone"]).date()
-        return make_plan(today, date.fromisoformat(goal["deadline"]), set(goal["weekdays"]), remaining,
-                         state["median_seconds"], goal["minutes"], sample=sample, original_start=original_start,
-                         days_off=[date.fromisoformat(day) for day in goal["days_off"]])
+        deadline = date.fromisoformat(goal["deadline"])
+        weekdays = set(goal["weekdays"])
+        days_off = {date.fromisoformat(day) for day in goal["days_off"]}
+        plan = make_plan(today, deadline, weekdays, len(work), state["median_seconds"], goal["minutes"],
+                         sample=sample, original_start=original_start, days_off=days_off)
+        completed = state["today_done"]
+        today_slot = next((row for row in plan["days"] if row["day"] == today.isoformat()), None)
+        extra = plan["missing_days"]
+        suggestion = None
+        if plan["overload"] and extra and extra <= 366:
+            # There is no reserve day once only one calendar day is available.
+            required = ceil(len(work) / (goal["minutes"] * 60 // plan["seconds_per_card"]))
+            if required >= 2 or count_days(original_start, deadline, weekdays, days_off) >= 2:
+                required += 1
+            base = max(today, deadline)
+            delta = max(0, required - count_days(today, base, weekdays, days_off))
+            if delta and base < date.max - timedelta(days=2):
+                last = base + timedelta(days=min(730, (date.max - base).days - 1))
+                suggestion = next(islice(available_days(base + timedelta(days=1), last, weekdays, days_off), delta - 1, None), None)
+            elif base > deadline:
+                suggestion = base
+        return plan | {"today_completed": len(completed),
+                       "today_planned": len(completed) + (today_slot["cards"] if today_slot else 0),
+                       "proposed_deadline": suggestion.isoformat() if suggestion else None} | (
+                           {"work_ids": work, "today_ids": completed} if include_work else {})
 
     def list(self):
         with database(self.library.path, snapshot=True) as db:
             zone = self.report.timezone(db)
-            today = self.clock().astimezone(zone).date()
-            return {"settings": self.config(db), "today": today.isoformat(), "timezone": str(zone),
-                    "items": [goal | {"plan": self.project(db, goal, today)} for goal in (
-                        self.serialize(row) for row in db.execute("SELECT * FROM study_goal ORDER BY deadline,id"))]}
+            instant = self.clock()
+            today = instant.astimezone(zone).date()
+            records = list(db.execute("SELECT * FROM study_goal ORDER BY deadline,id"))
+            prepared = self.report.prepare_attempts(db, instant) if records else None
+            projections = {}
+            work, completed, items = set(), set(), []
+            for row in records:
+                goal = self.serialize(row)
+                plan = self.project(db, goal, today, include_work=True, prepared=prepared, instant=instant, projections=projections)
+                work.update(plan.pop("work_ids"))
+                completed.update(plan.pop("today_ids"))
+                items.append(goal | {"plan": plan})
+            from server.study_coach import refresh_delay
+            return {"refresh_after_ms":refresh_delay(db,instant,zone,reviews=True), "settings": self.config(db), "today": today.isoformat(), "timezone": str(zone), "items": items,
+                    "unique_remaining": len(work), "unique_today": len(completed)}
+
+    def week(self):
+        with database(self.library.path,snapshot=True) as db:
+            zone=self.report.timezone(db);instant=self.clock();today=instant.astimezone(zone).date()
+            records=list(db.execute("SELECT * FROM study_goal WHERE deadline>=?",(today.isoformat(),)))
+            prepared=self.report.prepare_attempts(db,instant) if records else None
+            projections={}
+            days={(today+timedelta(days=index)).isoformat():{"day":(today+timedelta(days=index)).isoformat(),"minutes":0,"reviews":0,"overdue":0} for index in range(7)}
+            for record in records:
+                goal=self.serialize(record)
+                for slot in self.project(db,goal,today,sample=7,prepared=prepared,instant=instant,projections=projections)["days"]:
+                    if slot["day"] in days: days[slot["day"]]["minutes"]+=goal["minutes"] if slot["review"] else slot["minutes"]
+            for row in db.execute("""SELECT f.due_at FROM flashcard_schedule f JOIN card c ON c.id=f.card_id AND c.knowledge_revision=f.knowledge_revision JOIN material m ON m.id=c.material_id WHERE c.available=1 AND m.trashed_at IS NULL AND m.archived_at IS NULL"""):
+                due=datetime.fromisoformat(row[0]).astimezone(zone).date();key=max(due,today).isoformat()
+                if key in days:
+                    days[key]["reviews"]+=1
+                    if due<today: days[key]["overdue"]+=1
+            return list(days.values())
+
+    def preview(self, goal, ident=None):
+        with database(self.library.path,snapshot=True) as db:
+            if not self.report.exercises.cards(db,goal["filters"]): raise Conflict("Zakres celu nie zawiera kart.")
+            existing=self.require(db,ident) if ident else None
+            today=self.clock().astimezone(self.report.timezone(db)).date()
+            candidate=goal | {"created_at":existing["created_at"] if existing else self.clock().isoformat()}
+            return {"before":self.project(db,existing,today) if existing else None,"after":self.project(db,candidate,today)}
+
+    def readiness(self, ident):
+        from server.study_coach import readiness
+        with database(self.library.path,snapshot=True) as db:
+            goal=self.require(db,ident)
+            return readiness(db,self.clock(),self.report.exercises.cards(db,goal["filters"]),goal["direction"])[0]
+
+    def practice_missing(self, actor, command, ident, direction):
+        from server.study_coach import readiness,create_batches
+        def apply(db):
+            goal=self.require(db,ident)
+            _,missing=readiness(db,self.clock(),self.report.exercises.cards(db,goal["filters"]),goal["direction"])
+            return create_batches(db,[[card,revision] for card,revision,side in missing if side==direction],direction,self.clock())
+        return self.library._command(actor,command,"progress/goals/missing",[ident,direction],apply)
 
     def set_config(self, actor, command, values):
         def apply(db):
@@ -230,7 +311,7 @@ class Goals:
             day = date.fromisoformat(row["day"])
             start = reminder_at(day, values, zone)
             summary = "Powtórka błędów" if row["review"] else f"Nauka · {row['cards']} kart"
-            lines += ["BEGIN:VEVENT", f"UID:{ident}-{row['day']}@lernbetter.local", f"DTSTAMP:{stamp}",
+            lines += ["BEGIN:VEVENT", f"UID:{ident}-{row['day']}@lernbetter.local", f"DTSTAMP:{stamp}", f"SEQUENCE:{goal['revision']}",
                       f"DTSTART:{start.astimezone(utc):%Y%m%dT%H%M%SZ}",
                       f"DURATION:PT{max(1, row['minutes'] or goal['minutes'])}M",
                       "SUMMARY:" + ics_escape(f"{goal['title']} · {summary}"), "END:VEVENT"]

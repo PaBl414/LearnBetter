@@ -36,8 +36,8 @@ def build(runtime, private_key, output, version):
         sources.update(files(ROOT / folder, Path(folder)))
     sources.update(files(runtime, Path("runtime")))
     sources.update(files(ROOT / "packaging/portable", Path()))
-    for name in ("LICENSE", "README.md", "LernBetter_Plan.md", "packaging/trusted-update.pub",
-                 "web/pair.html", "web/login.html", "web/app.html", "web/portal.css", "web/portal.js",
+    for name in ("LICENSE", "README.md", "packaging/trusted-update.pub",
+                 "web/pair.html", "web/login.html", "web/app.html", "web/portal.css", "web/portal.js", "web/api-errors.mjs",
                  "web/INTER-LICENSE.txt", "web/KATEX-LICENSE.txt", "web/THIRD_PARTY_NOTICES.txt"):
         sources[name] = ROOT / name
     expected = {"packaging/ai-tools/models/" + name for name in (
@@ -52,7 +52,7 @@ def build(runtime, private_key, output, version):
         raise ValueError("Brakuje modeli, głosów lub narzędzi wymaganych do pracy offline.")
     with TemporaryDirectory(prefix=".release-", dir=output.parent) as temp:
         staging = Path(temp) / "release.zip"
-        manifest = {"format": 1, "platform": "win-amd64", "version": version, "files": {}}
+        manifest = {"format": 1, "platform": "win-amd64", "version": version, "private_accounts": True, "files": {}}
         with ZipFile(staging, "w", compression=ZIP_STORED, allowZip64=True) as archive:
             for name, file in sorted(sources.items()):
                 with file.open("rb") as source, archive.open(name, "w", force_zip64=True) as target:

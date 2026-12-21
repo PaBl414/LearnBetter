@@ -1,5 +1,44 @@
 # Stan projektu
 
+Domyślne wydanie używa kont i lokalnego adresu HTTP. Instrukcje uruchomienia na Windowsie i Linuksie są w [README](../README.md). Listę planowanych zmian i stan ich realizacji zawiera [plan ulepszeń](plan-ulepszen-sol-6.2.md).
+
+| Funkcja | Konta HTTP | Starszy tryb HTTPS |
+|---|---|---|
+| Biblioteka, edytor, fiszki, nauka, egzaminy, postępy i gry | Dostępne | Dostępne |
+| Prywatna biblioteka SQLCipher, limit konta, sesje i kopie `.lbaccounts` | Dostępne | — |
+| Przejęcie ćwiczenia między urządzeniami jednego konta | Dostępne | — |
+| Role sparowanych urządzeń i wspólna biblioteka | — | Dostępne |
+| Dokumenty, OCR i notatki audio | Prywatne TXT, Markdown, PDF, obrazy i audio. OCR i transkrypcja używają lokalnych pakietów | Dostępne, również DOCX i PPTX |
+| Asystent i pracownia | Prywatne zadania i szkice. Asystent weryfikuje dosłowne cytaty ze wskazanych źródeł | Dostępne z lokalnymi modelami |
+| Pokoje i grupy | Konta, pseudonimy i zatwierdzenie przez gospodarza. Raport od pięciu uczestników, którzy wyrazili zgodę i odpowiedzieli | Dostępne z parowaniem urządzeń |
+| Nauka offline z pakietami PWA | Zaszyfrowane pakiety z osobnym hasłem w bezpiecznym kontekście z Service Worker i Web Crypto | Dostępna w bezpiecznym kontekście z Service Worker |
+
+## Weryfikacja obszaru 6
+
+| Próba | Wynik |
+|---|---|
+| Izolacja kont | Drugie konto nie pobiera cudzych dokumentów ani pakietów. Uczestnik pokoju traci dostęp do mediów po usunięciu |
+| Pokoje i grupy | Raport pojawia się po pięciu zgodach i odpowiedziach. Po cofnięciu zgody wynik jest ponownie liczony |
+| Offline w Firefoksie na Windowsie | Pakiet zapisano w postaci zaszyfrowanej. Po zatrzymaniu serwera aplikacja otwierała go wyłącznie po podaniu hasła |
+| Audio na Windowsie | Lokalny Whisper odczytał nagranie testowe z zakresem czasu. Ponawianie wysyłki i OCR sprawdzono w testach modułów |
+| Odbiór sprzętowy | Do sprawdzenia pozostają fizyczny mikrofon, drugi komputer w LAN i Linux. Reguły asystenta dla kont sprawdzono na odpowiedziach testowych |
+
+## Weryfikacja obszaru 8
+
+| Próba | Wynik |
+|---|---|
+| Windows 10, Firefox i Edge (Chromium) | Przeszła ścieżka HTTP od rejestracji, przez import, naukę, egzamin, ruch w grze i reset, po wylogowanie |
+| Szybkie testy na Windowsie | 96 testów Pythona i 5 testów JavaScriptu zaliczonych, 2 testy uprawnień plików pominięte do uruchomienia na Linuksie |
+| Kompilacja i dokumentacja | Zbudowano interfejs i sprawdzono lokalne odnośniki w 28 plikach Markdown |
+| Ubuntu i fizyczny telefon | Odbiór pozostaje do wykonania. Workflow przedwydaniowy obejmuje obie przeglądarki na Ubuntu, a kroki dla telefonu opisuje [README](../README.md#testy) |
+| Starsze HTTPS, lokalne modele, pomiary wydajności | Poza zakresem tej próby |
+
+Próba Chromium na Windowsie korzysta w skrypcie testowym z selektorowej pętli zdarzeń. Pozwala to domknąć serwer testowy po nagłym odłączeniu przeglądarki w trybie bez okna.
+
+## Archiwum etapów 01–20
+
+Poniższe raporty opisują stan w chwili zakończenia danego etapu. Instrukcje dotyczące certyfikatu, parowania i starszych skryptów odnoszą się do ówczesnego wydania.
+
 **Etap 01 · Odbiór lokalny Windows.** Siedem makiet, 21 kombinacji rozmiaru, rejestr wymagań i raport sprzętowy są dostępne w projekcie. Pełny odbiór etapu pozostaje otwarty do czasu próby na telefonie.
 
 | Warunek | Stan |

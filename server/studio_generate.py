@@ -111,13 +111,16 @@ VOICES = {"A": "pl_PL-darkman-medium", "B": "pl_PL-gosia-medium"}
 
 
 def synthesize(media, lines, path, active, target_minutes):
+    from io import BytesIO
+
+    memory = isinstance(path, BytesIO)
     cues = []
     frames, rate = 0, None
-    with wave.open(str(path), "wb") as target:
+    with wave.open(path if memory else str(path), "wb") as target:
         for line in lines:
             ensure_running(active)
             audio_path = media.speech(line["text"], "pl", VOICES[line["speaker"]], 100)
-            with wave.open(str(audio_path), "rb") as source:
+            with wave.open(BytesIO(audio_path) if isinstance(audio_path, bytes) else str(audio_path), "rb") as source:
                 if rate is None:
                     rate = source.getframerate()
                     target.setparams(source.getparams())
@@ -126,12 +129,14 @@ def synthesize(media, lines, path, active, target_minutes):
                 ):
                     raise AIError("Głosy podcastu muszą mieć zgodny format PCM.")
                 start = frames / rate
+                if memory and (frames + source.getnframes()) * source.getsampwidth() * source.getnchannels() > 140 * 1024**2:
+                    raise AIError("Nagranie podcastu przekracza 140 MiB.")
                 target.writeframes(source.readframes(source.getnframes()))
                 frames += source.getnframes()
                 cues.append({"start": start, "end": frames / rate})
     actual = frames / rate
     ratio = actual / (60 * target_minutes)
-    if 0.80 <= ratio <= 1.30 and abs(actual - 60 * target_minutes) > 2:
+    if not memory and 0.80 <= ratio <= 1.30 and abs(actual - 60 * target_minutes) > 2:
         adjusted = path.with_name("paced.wav")
         local_command([get_ffmpeg_exe(), "-nostdin", "-v", "error", "-i", str(path),
                        "-af", f"atempo={ratio:.8f}", str(adjusted)], 90,

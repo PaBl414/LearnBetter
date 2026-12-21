@@ -1,13 +1,15 @@
+import "./workspaceModules.css";
 import { randomUUID } from "./uuid";
 import { useState } from "react";
 import { Link, useNavigate, useSearchParams } from "react-router-dom";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { api, envelope, type Material, type Settings } from "./api";
 import type { Translate } from "./i18n";
+import { draftIssues } from "./draftIssues";
 
 export type StudioProps = { settings: Settings; t: Translate; offline: boolean };
 export type Kind = "guide" | "bank" | "podcast" | "solution";
-export type Citation = { id: string; material: string; title: string; excerpt: string; url: string; image?: string };
+export type Citation = { id: string; material: string; title: string; excerpt: string; url: string; image?: string; status?: "confirmed"|"changed"|"unavailable"|"unverified" };
 export type CardDraft = { front: string; back: string; refs: string[] };
 type Claim = { text: string; refs: string[] };
 export type Job = { id: string; kind: string; state: string; input: { prompt: string; thread: string | null };
@@ -49,9 +51,9 @@ export function SourcePicker({ picked, update, t }: { picked: string[]; update: 
   </fieldset>;
 }
 
-export function Sources({ records }: { records: Citation[] }) {
+export function Sources({ records,t=(pl:string)=>pl }: { records: Citation[];t?:Translate }) {
   return records.length > 0 && <ul className="studio-citations">
-    {records.map(source => <li key={source.id}><Link to={source.url}>{source.title}</Link><blockquote>{source.excerpt}</blockquote></li>)}
+    {records.map(source => <li key={source.id}>{source.status==="unavailable"?<span>{t("Brak dostępu","No access")}</span>:<><Link to={source.url}>{source.title}</Link><span> · {source.status==="confirmed"?t("Potwierdzony","Confirmed"):source.status==="changed"?t("Źródło zmienione","Source changed"):t("Niezweryfikowany","Unverified")}</span><blockquote>{source.excerpt}</blockquote></>}</li>)}
   </ul>;
 }
 
@@ -74,8 +76,12 @@ export function JobStatus({ job, settings, t, offline, after }: StudioProps & { 
   </div>;
 }
 
-export function CreateCards({ cards, item, job, settings, t, offline }: StudioProps & { cards: CardDraft[]; item?: string; job?: string }) {
-  const [values, setValues] = useState(cards.slice(0, 50));
+export function CreateCards({ cards, item, job, groups, revision=0, settings, t, offline }: StudioProps & { cards: CardDraft[]; item?: string; job?: string;groups?:{heading:string;cards:CardDraft[]}[];revision?:number }) {
+  const grouped=groups??[{heading:t("Propozycje","Suggestions"),cards}];
+  const [values, setValues] = useState(()=>grouped.flatMap((group,g)=>group.cards.map((card,i)=>({...card,key:g+":"+i,group:g}))));
+  const [selected,setSelected]=useState(()=>new Set(values.slice(0,50).map(card=>card.key)));
+  const picked=values.filter(card=>selected.has(card.key));
+  const issues=draftIssues(picked.map(card=>({...card,id:card.key})));
   const [title, setTitle] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
@@ -84,7 +90,7 @@ export function CreateCards({ cards, item, job, settings, t, offline }: StudioPr
   async function save() {
     setBusy(true);
     try {
-      const result = await api<{ id: string }>("studio/cards", { ...envelope(settings), title, cards: values, item, job });
+      const result = await api<{ id: string }>("studio/cards", { ...envelope(settings,revision), title, cards: picked.map(({front,back,refs})=>({front,back,refs})), item, job });
       void query.invalidateQueries({ queryKey: ["library"] });
       navigate("/edit/" + result.id);
     } catch (failure) { setError(studioError(failure, t)); }
@@ -95,16 +101,19 @@ export function CreateCards({ cards, item, job, settings, t, offline }: StudioPr
     <summary>{t("Zapisz jako fiszki", "Save as flashcards")}</summary>
     <div className="catalog-form">
       <label>{t("Nazwa zestawu", "Set name")}<input maxLength={120} value={title} onChange={event => setTitle(event.target.value)} /></label>
-      {values.map((card, index) => <fieldset className="catalog-form studio-options" key={index}>
+      <p>{t("Wybrane","Selected")}: {picked.length}/50 · {t("Ostrzeżenia","Warnings")}: {issues.length}</p>
+      {grouped.map((group,g)=><section key={g} className="panel"><h3>{group.heading}</h3><label><input type="checkbox" checked={values.filter(card=>card.group===g).every(card=>selected.has(card.key))} onChange={event=>setSelected(old=>{const next=new Set(old);values.filter(card=>card.group===g).forEach(card=>event.target.checked?next.add(card.key):next.delete(card.key));return next;})}/>{t("Zaznacz sekcję","Select section")}</label>
+      {values.map((card, index) => card.group===g&&<fieldset className="catalog-form studio-options" key={card.key}>
+        <label><input type="checkbox" checked={selected.has(card.key)} onChange={event=>setSelected(old=>{const next=new Set(old);if(event.target.checked)next.add(card.key);else next.delete(card.key);return next;})}/>{t("Zapisz fiszkę","Save card")}</label>
         <label>{t("Pojęcie", "Term")}<input maxLength={160} value={card.front} onChange={event =>
           setValues(previous => previous.map((entry, pos) => pos === index ? { ...entry, front: event.target.value } : entry))} /></label>
         <label>{t("Definicja", "Definition")}<textarea value={card.back} maxLength={4500} onChange={event =>
           setValues(previous => previous.map((entry, pos) => pos === index ? { ...entry, back: event.target.value } : entry))} /></label>
-        <button onClick={() => setValues(previous => previous.filter((_, pos) => pos !== index))}>{t("Usuń fiszkę", "Remove card")}</button>
-      </fieldset>)}
+        {issues.some(issue=>issue.id===card.key)&&<p>{t("Sprawdź parę","Review pair")}</p>}
+      </fieldset>)}</section>)}
       {error && <p role="alert">{error}</p>}
-      <button className="primary" disabled={busy || offline || !title.trim() || !values.length ||
-        values.some(card => !card.front.trim() || !card.back.trim())} onClick={() => void save()}>{t("Utwórz zestaw", "Create set")}</button>
+      <button className="primary" disabled={busy || offline || !title.trim() || !picked.length || picked.length>50 ||
+        picked.some(card => !card.front.trim() || !card.back.trim()||card.back.length>4000)} onClick={() => void save()}>{t("Utwórz zestaw", "Create set")}</button>
     </div>
   </details>;
 }
@@ -154,15 +163,16 @@ export function AssistantPage(props: StudioProps) {
     <form className="panel catalog-form" onSubmit={event => { event.preventDefault(); void ask(); }}>
       <label>{t("Zadanie asystenta", "Assistant task")}<select value={action} onChange={event => setAction(event.target.value)}>
         {Object.entries(actions).map(([key, label]) => <option key={key} value={key}>{label}</option>)}</select></label>
-      {action !== "image" && <label><input type="checkbox" checked={whole} onChange={event => setWhole(event.target.checked)} />
+      {!settings.session_context && action !== "image" && <label><input type="checkbox" checked={whole} onChange={event => setWhole(event.target.checked)} />
         {t("Przeszukuj całą dostępną bibliotekę", "Search the whole available library")}</label>}
       {(!whole || action === "image") && <SourcePicker picked={picked} update={setPicked} t={t} />}
       {action === "image" && <label>{t("Numer strony PDF lub 1 dla zdjęcia", "PDF page or 1 for an image")}
         <input type="number" min={1} max={1500} required value={page} onChange={event => setPage(Number(event.target.value))} /></label>}
-      <label><input type="checkbox" checked={general} onChange={event => setGeneral(event.target.checked)} />
-        {t("Zezwól na odpowiedzi poza materiałem", "Allow answers beyond the sources")}</label>
+      {!settings.session_context && <label><input type="checkbox" checked={general} onChange={event => setGeneral(event.target.checked)} />
+        {t("Zezwól na odpowiedzi poza materiałem", "Allow answers beyond the sources")}</label>}
       <label>{t("Pytanie", "Question")}<textarea value={prompt} maxLength={1500} onChange={event => setPrompt(event.target.value)} required /></label>
-      <button className="primary" disabled={offline || busy || !prompt.trim() || action === "image" && picked.length !== 1}>
+      <button className="primary" disabled={offline || busy || !prompt.trim() || action === "image" && picked.length !== 1 ||
+        !!settings.session_context && picked.length === 0}>
         {t("Zapytaj", "Ask")}</button>
       {message && <p role="alert">{message}</p>}
     </form>
@@ -180,7 +190,7 @@ export function AssistantPage(props: StudioProps) {
           {job.output?.insufficient && <p>{t("Brak podstaw w wybranych materiałach.", "The selected sources do not provide an answer.")}</p>}
           {job.output?.claims?.map((claim, i) => <div key={i}>
             {!claim.refs.length && <strong>{t("Poza materiałem", "Beyond the source material")}</strong>}
-            <p>{claim.text}</p><Sources records={(job.output?.sources ?? []).filter(source => claim.refs.includes(source.id))} />
+            <p>{claim.text}</p><Sources t={t} records={(job.output?.sources ?? []).filter(source => claim.refs.includes(source.id))} />
           </div>)}
           <CreateCards {...props} job={job.id} cards={(job.output?.claims ?? []).map(claim =>
             ({ front: job.input.prompt.slice(0, 160), back: claim.text, refs: claim.refs }))} />

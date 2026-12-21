@@ -5,6 +5,7 @@ from functools import lru_cache
 from hashlib import sha256
 import re
 import unicodedata
+import json
 
 from server.ai_runtime import ASSETS, AIError, ensure_running, status
 from server.database import database
@@ -31,6 +32,24 @@ def source_link(material, kind, fragment):
     if kind == "document":
         return f"/documents/{material}#{fragment}"
     return f"/material/{material}#card-{fragment}"
+
+
+def verify_citations(db, records, editor):
+    """Resolve access before returning persisted titles or excerpts."""
+    ids=list({record.get("material") for record in records if record.get("material")})
+    materials={row["id"]:dict(row) for row in db.execute("SELECT m.id,m.title,m.kind,m.revision FROM material m WHERE m.trashed_at IS NULL AND m.id IN (SELECT value FROM json_each(?))"+ ("" if editor else " AND "+PUBLIC_MATERIAL), (json.dumps(ids),))}
+    fragments={record.get("fragment") for record in records if record.get("fragment")}
+    texts={ (row[0],row[1]):row[2] for row in db.execute("""SELECT s.material_id,f.id,f.text FROM source_fragment f JOIN source s ON s.id=f.source_id AND s.revision=f.source_revision JOIN document_piece p ON p.fragment_id=f.id WHERE f.id IN (SELECT value FROM json_each(?)) UNION ALL SELECT material_id,id,front||char(10)||back FROM card WHERE available=1 AND id IN (SELECT value FROM json_each(?))""",(json.dumps(list(fragments)),json.dumps(list(fragments))))}
+    result=[]
+    for record in records:
+        material=materials.get(record.get("material"))
+        if not material:
+            result.append({"id":record.get("id"),"status":"unavailable"});continue
+        current=texts.get((record.get("material"),record.get("fragment")))
+        excerpt=record.get("excerpt")
+        state="unverified" if not record.get("fragment") or record.get("version") is None or not excerpt else "confirmed" if current is not None and excerpt in current else "changed"
+        result.append(record | {"status":state,"title":material["title"]})
+    return result
 
 
 def sources(library, ids, editor, whole=False):

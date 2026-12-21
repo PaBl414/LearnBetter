@@ -50,6 +50,7 @@ class Submit(Model):
 class Correct(Model):
     action: Literal["correct"]
     attempt_id: UUID
+    undo: bool = False
     decision: bool | None = None
     criteria: Annotated[list[Annotated[int, Field(ge=0, le=11)]], Field(max_length=12)] = Field(default_factory=list)
 
@@ -71,7 +72,7 @@ class Action(Command):
 def add_exams(app, engine, device):
     @app.get("/api/v1/exams")
     def history(request: Request):
-        return engine.history(device(request)["id"])
+        return engine.history(device(request)["account_id"])
 
     @app.post("/api/v1/exams/preview")
     def preview(request: Request, body: Settings):
@@ -80,15 +81,19 @@ def add_exams(app, engine, device):
 
     @app.post("/api/v1/exams")
     def start(request: Request, body: Start):
-        actor = device(request)["id"]
+        actor = device(request)["session_id"]
         return handled(engine.start, actor, body.envelope(), body.settings.model_dump(mode="json"), body.token)
 
     @app.get("/api/v1/exams/{ident}")
     def view(request: Request, ident: UUID):
-        return handled(engine.view, str(ident), device(request)["id"])
+        return handled(engine.view, str(ident), device(request)["session_id"])
+
+    @app.get("/api/v1/exams/{ident}/compare/{before}")
+    def compare(request: Request, ident: UUID, before: UUID):
+        return handled(engine.compare, str(before), str(ident), device(request)["session_id"])
 
     @app.post("/api/v1/exams/{ident}/action")
     def change(request: Request, ident: UUID, body: Action):
         grant = device(request)
-        return handled(engine.change, str(ident), grant["id"], body.envelope(), body.operation.model_dump(mode="json"),
+        return handled(engine.change, str(ident), grant["session_id"], body.envelope(), body.operation.model_dump(mode="json"),
                        grant["role"] == "edit")

@@ -22,15 +22,7 @@ fi
 "$python" -m venv .venv-linux
 .venv-linux/bin/python -m pip --isolated install --only-binary=:all: -r packaging/requirements-linux.txt
 .venv-linux/bin/python -m pip check
-.venv-linux/bin/python - <<'PY'
-from contextlib import closing
-from sqlcipher3 import dbapi2
-
-with closing(dbapi2.connect(":memory:")) as connection:
-    if not connection.execute("PRAGMA cipher_version").fetchone():
-        raise SystemExit("Zainstalowany sterownik nie obsługuje SQLCipher.")
-    connection.execute("CREATE VIRTUAL TABLE test_fts USING fts5(content)")
-PY
+.venv-linux/bin/python -m server.diagnostics
 npm --prefix web ci
 npm --prefix web run build
-echo "Gotowe. Uruchom: bash packaging/start.sh"
+echo "Gotowe. Uruchom: python3 desktop/launch.py"

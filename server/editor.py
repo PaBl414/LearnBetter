@@ -2,7 +2,7 @@
 
 import json
 from typing import Annotated, Literal
-from uuid import UUID
+from uuid import UUID, uuid4
 
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints, model_validator
 
@@ -114,6 +114,10 @@ def media_refs(row):
             yield side, "audio", media["audio"]["digest"]
 
 
+class EditorRevisionConflict(Conflict):
+    pass
+
+
 class Editor:
     def __init__(self, library):
         self.library = library
@@ -140,60 +144,77 @@ class Editor:
                     ordered.append(item)
             rows = ordered + list(rows_by_id.values())
         return {"title": material["title"], "description": material["description"], "language": material["default_language"],
-                "revision": material["revision"], "rows": rows}
+                "revision": material["revision"], "saved_at": material["updated_at"], "rows": rows}
 
     def read(self, ident):
         with database(self.library.path, snapshot=True) as db:
             return self.load(db, ident)
 
     def save(self, ident, actor, command, draft):
-        def apply(db):
-            previous = self.load(db, ident)
-            if previous["revision"] != command["base_revision"]:
-                raise Conflict("Zestaw zmienił się na innym urządzeniu.")
-            known = {row["id"]: row for row in db.execute("SELECT * FROM card WHERE material_id=?", (ident,))}
-            for row in draft["rows"]:
-                if row["id"] not in known and db.execute("SELECT 1 FROM card WHERE id=?", (row["id"],)).fetchone():
-                    raise Conflict("Karta należy do innego zestawu.")
-                for _, kind, digest in media_refs(row):
-                    if not db.execute("SELECT 1 FROM material_media WHERE material_id=? AND digest=? AND purpose=?",
-                                      (ident, digest, "editor-" + kind)).fetchone():
-                        raise Missing("Brak załącznika.")
-            wanted = {row["id"] for row in draft["rows"] if completed(row)}
+        return self.library._command(actor, command, "editor/" + ident, draft,
+                                     lambda db: self._save(db, ident, command["base_revision"], draft))
 
-            offset = max((row["position"] for row in known.values()), default=0) + len(wanted) + 1
-            db.execute("UPDATE card SET position=position+?, available=0 WHERE material_id=?", (offset, ident))
-            draft_rows = []
-            position = 0
-            for row in draft["rows"]:
-                if not completed(row):
-                    draft_rows.append(row)
-                    continue
-                card_id = row["id"]
-                previous_card = known.get(card_id)
-                content = (row["front"], row["back"], row["front_language"], row["back_language"], encode(row["options"]))
-                changes = previous_card is not None and tuple(previous_card[name] for name in
-                    ("front", "back", "front_language", "back_language", "options_json")) != content
-                meaning = previous_card is not None and (previous_card["front"], previous_card["back"]) != content[:2]
-                if previous_card is None:
-                    db.execute("""INSERT INTO card(id,material_id,position,front,back,front_language,back_language,options_json)
-                        VALUES (?,?,?,?,?,?,?,?)""", (card_id, ident, position, *content))
-                else:
-                    db.execute("""UPDATE card SET position=?,available=1,front=?,back=?,front_language=?,back_language=?,options_json=?,
-                        revision=revision+?,knowledge_revision=knowledge_revision+? WHERE id=?""",
-                               (position, *content, int(changes), int(meaning), card_id))
-                db.execute("DELETE FROM card_media WHERE card_id=?", (card_id,))
-                for side, _, digest in media_refs(row):
-                    db.execute("INSERT OR IGNORE INTO card_media VALUES (?,?,?)", (card_id, digest, side))
-                draft_rows.append(card_id)
-                position += 1
-            for card_id in known.keys() - wanted:
-                db.execute("UPDATE card SET position=? WHERE id=?", (position, card_id))
-                position += 1
-            db.execute("""INSERT INTO editor_draft VALUES (?,?) ON CONFLICT(material_id)
-                          DO UPDATE SET rows_json=excluded.rows_json""", (ident, encode(draft_rows)))
-            db.execute("""UPDATE material SET title=?,description=?,default_language=?,updated_at=?,revision=revision+1
-                          WHERE id=?""", (draft["title"], draft["description"], draft["language"], now(), ident))
-            self.library._event(db, "library", ident)
-            return {"revision": previous["revision"] + 1}
-        return self.library._command(actor, command, "editor/" + ident, draft, apply)
+    def _save(self, db, ident, base_revision, draft, *, preserve_unchanged=False):
+        previous = self.load(db, ident)
+        if previous["revision"] != base_revision:
+            raise EditorRevisionConflict("Zestaw zmienił się na innym urządzeniu.")
+        known = {row["id"]: row for row in db.execute("SELECT * FROM card WHERE material_id=?", (ident,))}
+        for row in draft["rows"]:
+            if row["id"] not in known and db.execute("SELECT 1 FROM card WHERE id=?", (row["id"],)).fetchone():
+                raise Conflict("Karta należy do innego zestawu.")
+            for _, kind, digest in media_refs(row):
+                if not db.execute("SELECT 1 FROM material_media WHERE material_id=? AND digest=? AND purpose=?",
+                                  (ident, digest, "editor-" + kind)).fetchone():
+                    raise Missing("Brak załącznika.")
+        wanted = {row["id"] for row in draft["rows"] if completed(row)}
+
+        offset = max((row["position"] for row in known.values()), default=0) + len(wanted) + 1
+        db.execute("UPDATE card SET position=position+?, available=0 WHERE material_id=?", (offset, ident))
+        draft_rows = []
+        position = 0
+        for row in draft["rows"]:
+            if not completed(row):
+                draft_rows.append(row)
+                continue
+            card_id = row["id"]
+            previous_card = known.get(card_id)
+            content = (row["front"], row["back"], row["front_language"], row["back_language"], encode(row["options"]))
+            if preserve_unchanged and previous_card is not None and json.loads(previous_card["options_json"]) == row["options"]:
+                content = (*content[:4], previous_card["options_json"])
+            changes = previous_card is not None and tuple(previous_card[name] for name in
+                ("front", "back", "front_language", "back_language", "options_json")) != content
+            meaning = previous_card is not None and (previous_card["front"], previous_card["back"]) != content[:2]
+            if previous_card is None:
+                db.execute("""INSERT INTO card(id,material_id,position,front,back,front_language,back_language,options_json)
+                    VALUES (?,?,?,?,?,?,?,?)""", (card_id, ident, position, *content))
+            else:
+                db.execute("""UPDATE card SET position=?,available=1,front=?,back=?,front_language=?,back_language=?,options_json=?,
+                    revision=revision+?,knowledge_revision=knowledge_revision+? WHERE id=?""",
+                           (position, *content, int(changes), int(meaning), card_id))
+            db.execute("DELETE FROM card_media WHERE card_id=?", (card_id,))
+            for side, _, digest in media_refs(row):
+                db.execute("INSERT OR IGNORE INTO card_media VALUES (?,?,?)", (card_id, digest, side))
+            draft_rows.append(card_id)
+            position += 1
+        for card_id in known.keys() - wanted:
+            db.execute("UPDATE card SET position=? WHERE id=?", (position, card_id))
+            position += 1
+        db.execute("""INSERT INTO editor_draft VALUES (?,?) ON CONFLICT(material_id)
+                      DO UPDATE SET rows_json=excluded.rows_json""", (ident, encode(draft_rows)))
+        saved_at = now()
+        db.execute("""UPDATE material SET title=?,description=?,default_language=?,updated_at=?,revision=revision+1
+                      WHERE id=?""", (draft["title"], draft["description"], draft["language"], saved_at, ident))
+        self.library._event(db, "library", ident)
+        return {"revision": previous["revision"] + 1, "saved_at": saved_at}
+
+    def create_import(self, actor, command, title, rows):
+        from server.catalog import Catalog
+
+        def apply(db):
+            ident = Catalog._create(db, title, "")
+            draft = SetDraft(title=title, rows=[{"id": uuid4(), "front": row["front"], "back": row["back"]}
+                                              for row in rows]).model_dump(mode="json")
+            self._save(db, ident, 1, draft)
+            return {"id": ident}
+
+        return self.library._command(actor, command, "editor/import-text/create", [title, rows], apply)

@@ -1,5 +1,7 @@
 """Pinned FSRS-6 adapter and civil-day boundaries."""
 
+from functools import lru_cache
+import json
 from datetime import datetime, time, timedelta, timezone
 from uuid import UUID
 from zoneinfo import ZoneInfo
@@ -13,9 +15,24 @@ PARAMETERS = (
     0.112, 1.0178, 1.849, 0.1133, 0.3127, 2.2934, 0.2191, 3.0004,
     0.7536, 0.3332, 0.1437, 0.2,
 )
-SCHEDULER = Scheduler(parameters=PARAMETERS, desired_retention=0.90,
-                      learning_steps=(timedelta(minutes=1), timedelta(minutes=10)),
-                      relearning_steps=(timedelta(minutes=10),), enable_fuzzing=False)
+@lru_cache(maxsize=3)
+def scheduler(retention=90):
+    return Scheduler(parameters=PARAMETERS, desired_retention=retention / 100,
+                     learning_steps=(timedelta(minutes=1), timedelta(minutes=10)),
+                     relearning_steps=(timedelta(minutes=10),), enable_fuzzing=False)
+
+
+SCHEDULER = scheduler()
+
+
+def retention_setting(db):
+    row = db.execute("SELECT value FROM study_setting WHERE key='retention'").fetchone()
+    return json.loads(row[0]) if row else {"retention": 90, "retention_version": 0}
+
+
+def algorithm(config):
+    version = config.get("retention_version", 0)
+    return VERSION if not version else f"{VERSION}/retention-{config['retention']}-{version}"
 
 
 class ReviewCard(Card):
@@ -35,9 +52,9 @@ def day_bounds(instant, zone):
                  for offset in (0, 1))
 
 
-def schedule(card_id, previous, rating, instant):
+def schedule(card_id, previous, rating, instant, retention=90):
     card = ReviewCard(**vars(Card.from_dict(previous))) if previous is not None else ReviewCard(
         card_id=int(UUID(card_id).hex[:15], 16), due=instant
     )
-    updated, _ = SCHEDULER.review_card(card, Rating(rating), review_datetime=instant)
+    updated, _ = scheduler(retention).review_card(card, Rating(rating), review_datetime=instant)
     return updated.to_dict()

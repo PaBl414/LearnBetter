@@ -34,6 +34,8 @@ class DeviceStore:
         self.path = path
         self.lock = RLock()
         self.pending = {}
+        from server.change_feed import Signal
+        self.revocations = Signal()
         with self.database() as db:
             db.executescript("""
                 CREATE TABLE IF NOT EXISTS device (
@@ -135,7 +137,7 @@ class DeviceStore:
             return None
         with self.database() as db:
             return db.execute(
-                "SELECT id, name, role FROM device WHERE digest = ? AND expires > ?",
+                "SELECT id, name, role, expires FROM device WHERE digest = ? AND expires > ?",
                 (token_digest(token), int(time.time())),
             ).fetchone()
 
@@ -147,7 +149,10 @@ class DeviceStore:
 
     def revoke(self, device_id):
         with self.database() as db:
-            return db.execute("DELETE FROM device WHERE id = ?", (device_id,)).rowcount == 1
+            deleted = db.execute("DELETE FROM device WHERE id = ?", (device_id,)).rowcount == 1
+        if deleted:
+            self.revocations.emit({device_id})
+        return deleted
 
     def clear_requests(self):
         with self.lock:

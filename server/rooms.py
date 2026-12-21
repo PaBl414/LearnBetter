@@ -8,10 +8,10 @@ from secrets import choice, token_urlsafe
 from time import time
 from uuid import uuid4
 
-from server.backup import media_key
 from server.database import database
 from server.exercises import Exercises
-from server.games import Games, MINIMUM, distinct_pairs, due, fresh, label
+from server.game_rules import FIGURES
+from server.games import Games, MINIMUM, distinct_pairs, due, fresh, label, orbit_stats, pair_round_size, study_summary
 from server.grading import evaluate
 from server.library import Conflict, Missing, encode
 from server.questions import build, public
@@ -23,8 +23,8 @@ BEAT = 8
 RESERVE = 60
 
 
-def new_code():
-    return "".join(choice(CODE_CHARS) for _ in range(6))
+def new_code(length=6):
+    return "".join(choice(CODE_CHARS) for _ in range(length))
 
 
 def digest(token):
@@ -46,6 +46,7 @@ class Rooms:
         self.clock = clock or (lambda: int(time()))
         self.exercises = Exercises(library)
         self.games = Games(library)
+        self.private = library.media_secret is not None
 
     def recover(self):
         with database(self.library.path, write=True) as db:
@@ -75,7 +76,7 @@ class Rooms:
             raise Missing("Brak dostępu do pokoju.")
         return row
 
-    def create(self, actor, command, options):
+    def create(self, actor, command, options, code_available=None):
         def apply(db):
             set_id, mode = options["set_id"], options["mode"]
             material = db.execute("SELECT title FROM material WHERE id=? AND kind='set' AND trashed_at IS NULL", (set_id,)).fetchone()
@@ -88,7 +89,7 @@ class Rooms:
             cards = self.exercises.cards(db, {"set_id": set_id})
             if not cards:
                 raise Conflict("Dodaj karty do wybranego zestawu.")
-            present = {key for key in media_refs(cards) if (self.library.root / media_key(key)).is_file()}
+            present = {key for key in media_refs(cards) if self.library.media_path(key).is_file()}
             if mode in MINIMUM:
                 pool = distinct_pairs(cards, "front")
                 if len(pool) < MINIMUM[mode]:
@@ -109,14 +110,19 @@ class Rooms:
                          "media": card["options"].get("media", {})} for card in cards] if mode == "flashcards" else []
             state = {"set_id": set_id, "set": material["title"], "cards": view, "questions": questions, "pool": pool,
                      "turn": 0, "winner": None, "round_ends": None, "poll": None, "scores": {}, "teams": options["teams"]}
+            if mode == "blocks":
+                state["block_mode"] = options.get("block_mode", "classic")
             at = self.clock()
             starts, ends = options.get("starts") or at, options.get("ends") or at + 86400
             if starts >= ends or ends <= at:
                 raise Conflict("Okno aktywności musi kończyć się po rozpoczęciu.")
             for _ in range(10):
-                code = new_code()
-                if not db.execute("SELECT 1 FROM live_room WHERE code=?", (code,)).fetchone():
+                code = new_code(8) if self.private else new_code()
+                if (code_available is None or code_available(code)) and not db.execute(
+                    "SELECT 1 FROM live_room WHERE code=?", (code,)).fetchone():
                     break
+            else:
+                raise Conflict("Nie można przydzielić kodu pokoju.")
             db.execute("""INSERT INTO live_room VALUES (?,?,?,?,'waiting',0,?,?,?,?)""",
                        (code, actor, options["title"] or material["title"], mode, group, starts, ends, encode(state)))
             db.executemany("INSERT INTO live_media VALUES (?,?)", ((code, key) for key in present))
@@ -199,6 +205,8 @@ class Rooms:
                 if not member:
                     raise Missing("Brak uczestnika.")
                 if kind == "remove":
+                    state["ready"] = [ident for ident in state.get("ready", []) if ident != member["id"]]
+                    self.save(db, room, state)
                     db.execute("UPDATE live_member SET status='removed' WHERE id=?", (member["id"],))
                 elif kind == "team":
                     if action["team"] not in state["teams"] or room["status"] not in {"waiting", "paused"}:
@@ -208,6 +216,8 @@ class Rooms:
                     old = next((row for row in members if row["id"] == member["replacement"] and row["transfer"]), None)
                     if old is None:
                         raise Conflict("To przeniesienie jest nieaktualne.")
+                    state["ready"] = [ident for ident in state.get("ready", []) if ident != old["id"]]
+                    self.save(db, room, state)
                     db.execute("UPDATE live_member SET token=?,transfer=NULL,seen=? WHERE id=?",
                                (digest(token_urlsafe(32)), at, old["id"]))
                     db.execute("UPDATE live_member SET status='replaced',token=? WHERE id=?",
@@ -251,6 +261,7 @@ class Rooms:
                     if any(not counts[team] for team in state["teams"]):
                         raise Conflict("Każda drużyna musi mieć uczestnika.")
                 state["round_ends"] = at + 15
+                state["ready"] = []
                 self.save(db, room, state, "active")
             elif kind == "pause":
                 if room["status"] != "active":
@@ -299,6 +310,8 @@ class Rooms:
         show = {"code": room["code"], "title": room["title"], "mode": room["mode"], "status": room["status"],
                 "starts": room["starts"], "ends": room["ends"], "locked": bool(room["locked"]), "server_time": at}
         if not host and member["status"] != "accepted":
+            if self.private:
+                return {"code": room["code"], "status": "waiting", "membership": member["status"]}
             return show | {"membership": member["status"]}
         members = self.members(db, room["code"])
         online = [row for row in members if row["status"] == "accepted" and at-row["seen"] <= BEAT]
@@ -308,6 +321,7 @@ class Rooms:
                 continue
             personal = json.loads(row["state"])
             summaries.append({"id": row["id"], "name": row["name"], "membership": row["status"], "team": row["team"],
+                              "ready": room["status"] == "waiting" and row["status"] == "accepted" and row["id"] in state.get("ready", []),
                               "online": at - row["seen"] <= BEAT, "reserved": max(0, RESERVE - (at-row["seen"])),
                               "points": personal["points"], "position": personal["position"], "streak": personal["streak"]})
         show.update(members=summaries, turn=state["turn"], round_ends=state["round_ends"],
@@ -319,17 +333,40 @@ class Rooms:
             if member:
                 show["poll"]["voted"] = member["id"] in poll["votes"]
         if host:
+            if self.private:
+                return show | {"mistakes": [], "group_id": room["group_id"]}
             mistakes = db.execute("""SELECT a.question,count(*) AS errors FROM live_answer a
                  JOIN live_member m ON m.id=a.member WHERE m.code=? AND a.correct=0
                  GROUP BY a.question ORDER BY errors DESC, a.question LIMIT 12""", (room["code"],))
             return show | {"mistakes": [dict(row) for row in mistakes], "group_id": room["group_id"]}
         personal = json.loads(member["state"])
         show.update(membership="accepted", me=member["id"], personal={key: value for key, value in personal.items() if key != "game"})
+        if self.private and member["group_member"]:
+            consent = db.execute("SELECT report FROM group_consent WHERE member=?", (member["group_member"],)).fetchone()
+            show["group_membership"] = {"report": bool(consent and consent[0])}
+        mode = room["mode"]
+        game = personal["game"] if mode in MINIMUM else None
+        if game:
+            if room["status"] == "active":
+                self.clock_game(game, at)
+            final = game["state"]
+            done = final["phase"] == "done"
+            if done or room["status"] in {"closed", "finished"}:
+                show["personal"]["finished"] = done
+                show["game_summary"] = {"study_summary": study_summary(game), "errors": final["errors"]}
+                if mode == "orbit":
+                    show["game_summary"]["orbit"] = orbit_stats(final)
+                if mode == "blocks":
+                    show["block_result"] = {
+                        "board": final["board"], "pieces": [FIGURES[piece] if piece is not None else None
+                                                          for piece in final["pieces"]],
+                        "errors": final["errors"],
+                        "block_history": final.get("block_history", []),
+                    }
         group = db.execute("SELECT coauthor FROM study_group WHERE id=?", (room["group_id"],)).fetchone()
         show["coauthor"] = bool(group and group["coauthor"]) and room["status"] != "closed"
         if room["status"] != "active":
             return show
-        mode = room["mode"]
         if mode in LIVE:
             question, options = self.round_view(room, state, member, online, members)
             show["question"] = public(question)
@@ -343,14 +380,9 @@ class Rooms:
         elif mode == "flashcards" and personal["position"] < len(state["cards"]):
             show["card"] = state["cards"][personal["position"]]
         elif mode in MINIMUM:
-            game = personal["game"]
-            if game:
-                self.clock_game(game, at)
-                if game["state"]["phase"] != "done":
-                    row = {"id": member["id"], "status": "active", "revision": 0, "leading_device": member["id"]}
-                    show["game"] = self.games.describe(db, row, game, member["id"], at * 1000)
-                else:
-                    show["personal"]["finished"] = True
+            if game and game["state"]["phase"] != "done":
+                row = {"id": member["id"], "status": "active", "revision": personal["position"], "leading_device": member["id"]}
+                show["game"] = self.games.describe(db, row, game, member["id"], at * 1000)
         elif personal["position"] < len(state["questions"]):
             show["question"] = public(state["questions"][personal["position"]])
         return show
@@ -382,6 +414,17 @@ class Rooms:
                           (member["id"], operation)).fetchone():
                 return {"accepted": True, "repeat": True}
             kind = action["type"]
+            if kind == "ready":
+                if room["status"] != "waiting":
+                    return {"accepted": False}
+                ready = set(state.get("ready", []))
+                if action.get("ready"):
+                    ready.add(member["id"])
+                else:
+                    ready.discard(member["id"])
+                state["ready"] = sorted(ready)
+                self.save(db, room, state)
+                return {"accepted": True}
             if kind == "transfer" and room["status"] not in {"closed", "finished"}:
                 secret = new_code() + new_code()
                 db.execute("UPDATE live_member SET transfer=? WHERE id=?", (digest(secret), member["id"]))
@@ -459,12 +502,15 @@ class Rooms:
         game = personal["game"]
         move = action["move"]
         if move["action"] == "start" and game is None:
-            game = fresh({"settings": {"game": kind, "seed": 4321, "pairs": min(6, len(state["pool"])), "quiz": "choice"},
-                          "title": room["title"], "pool": state["pool"]}, at * 1000)
+            settings = {"game": kind, "seed": 4321, "pairs": pair_round_size(state["pool"], 6), "quiz": "choice"}
+            if kind == "blocks":
+                settings["block_mode"] = state.get("block_mode", "classic")
+            game = fresh({"settings": settings, "title": room["title"], "pool": state["pool"]}, at * 1000)
         elif not game or game["state"]["phase"] == "done" or action["turn"] != personal["position"]:
             return {"accepted": False}
         else:
             self.clock_game(game, at)
+            game["state"]["signal"] = None
             if game["state"]["phase"] != "done" and self.games.play(game, move):
                 game["state"]["phase"] = "done"
         personal.update(game=game, points=game["state"]["points"], position=personal["position"]+1,
@@ -476,6 +522,8 @@ class Rooms:
             return {"accepted": True, "gem_effect": {
                 "signal": game["state"]["signal"], "gem_steps": game["state"].get("gem_steps", []),
             }}
+        if move["action"] == "place":
+            return {"accepted": True, "block_effect": {"signal": game["state"]["signal"]}}
         return {"accepted": True}
 
     def media(self, code, token, key):
@@ -486,7 +534,7 @@ class Rooms:
                 "SELECT 1 FROM live_media WHERE code=? AND digest=?", (code, key)
             ).fetchone():
                 raise Missing("Brak tego pliku w pokoju.")
-        return self.library.root / media_key(key)
+        return self.library.media_path(key)
 
     def report(self, code, actor=None, token=None):
         with database(self.library.path, snapshot=True) as db:
@@ -518,6 +566,14 @@ class Rooms:
     def group_report(self, actor, ident):
         with database(self.library.path, snapshot=True) as db:
             self.group(db, actor, ident)
+            if self.private:
+                totals = db.execute("""SELECT count(DISTINCT g.member) AS participants, count(a.operation) AS attempts,
+                            coalesce(sum(a.correct),0) AS correct
+                     FROM live_room r JOIN live_member m ON m.code=r.code
+                     JOIN group_consent g ON g.member=m.group_member AND g.report=1
+                     JOIN live_answer a ON a.member=m.id WHERE r.group_id=?""", (ident,)).fetchone()
+                return {"activities": [], "concepts": [],
+                        "summary": dict(totals) if totals["participants"] >= 5 else None}
             activities = db.execute("""SELECT r.code,r.title,m.name,m.state,coalesce(m.group_member,m.id) AS participant,
                 count(a.operation) AS attempts,coalesce(sum(a.correct),0) AS correct,
                 coalesce(max(a.at)-min(a.at),0) AS seconds
@@ -582,6 +638,22 @@ class Rooms:
                 item["cards"] = [dict(card) for card in db.execute(
                     "SELECT front,back FROM card WHERE material_id=? AND available=1 ORDER BY position", (item["id"],))]
             return result
+
+    def membership(self, code, token, action):
+        with database(self.library.path, write=True, enforce_quota=False) as db:
+            room = self.require(db, code)
+            member = self.guest(db, code, token)
+            profile = member["group_member"]
+            if not room["group_id"] or not profile or member["status"] != "accepted":
+                raise Missing("Brak członkostwa w grupie.")
+            if action == "leave":
+                db.execute("DELETE FROM group_consent WHERE member=?", (profile,))
+                db.execute("UPDATE live_member SET group_member=NULL,status='removed' WHERE group_member=?", (profile,))
+                db.execute("DELETE FROM group_member WHERE id=?", (profile,))
+            else:
+                db.execute("""INSERT INTO group_consent VALUES (?,?) ON CONFLICT(member)
+                            DO UPDATE SET report=excluded.report""", (profile, int(action == "share")))
+        return {"report": action == "share", "left": action == "leave"}
 
     def contribute(self, code, token, operation, front, back):
         def apply(db):

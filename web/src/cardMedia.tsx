@@ -1,9 +1,6 @@
-import { useEffect, useRef, useState, type PointerEvent } from "react";
-import Markdown from "react-markdown";
-import remarkMath from "remark-math";
-import rehypeKatex from "rehype-katex";
-import "katex/dist/katex.min.css";
-import { api, type Settings } from "./api";
+import { lazy, Suspense, useEffect, useLayoutEffect, useRef, useState, type PointerEvent } from "react";
+import { ChunkBoundary } from "./chunkBoundary";
+import { sessionFetch, api, sessionInvalidated, type Settings } from "./api";
 import type { Translate } from "./i18n";
 import type { AuthorRules } from "./assessmentEditor";
 
@@ -12,7 +9,8 @@ export type Point = [number, number];
 export type Region = { id: string; shape: "point" | "rect" | "polygon"; points: Point[]; label: string; definition: string; mask: boolean };
 export type Clip = { digest: string; start: number; end: number | null };
 export type Media = { image?: string | null; alt?: string; crop?: [number, number, number, number] | null; audio?: Clip | null; regions?: Region[] };
-export type Card = { id: string; front: string; back: string; front_language?: "pl" | "en" | null; back_language?: "pl" | "en" | null; options?: {
+export type Card = { id: string; front: string; back: string; front_language?: "pl" | "en" | null; back_language?: "pl" | "en" | null;
+  origins?: { document: string; fragment: string | null; page: number; revision: number; start: number | null; end: number | null; missing?:boolean }[]; options?: {
   aliases?: string[]; distractors?: string[]; hint?: string; explanation?: string; media?: Partial<Record<Side, Media>>;
   assessment?: Partial<Record<Side, AuthorRules>>;
 }};
@@ -20,34 +18,61 @@ export type Draft = { title: string; description: string; language: "pl" | "en" 
 
 export const mediaUrl = (digest: string) => "/api/v1/media/blob/" + encodeURIComponent(digest);
 
-type MarkdownNode = { type: string; value?: string; children?: MarkdownNode[]; data?: { hName: string } };
-const markers: Record<string, string> = { "++": "u", "==": "mark", "~": "sub", "^": "sup" };
-function extraFormatting() {
-  const pattern = /(\+\+|==|~|\^)([^\n]+?)\1/g;
-  function transform(node: MarkdownNode) {
-    if (!node.children) return;
-    node.children = node.children.flatMap(child => {
-      if (child.type !== "text" || !child.value) { transform(child); return [child]; }
-      const result: MarkdownNode[] = [];
-      let start = 0;
-      for (const match of child.value.matchAll(pattern)) {
-        const index = match.index ?? 0;
-        if (index > start) result.push({ type: "text", value: child.value.slice(start, index) });
-        result.push({ type: "cardFormat", data: { hName: markers[match[1]] }, children: [{ type: "text", value: match[2] }] });
-        start = index + match[0].length;
-      }
-      if (start < child.value.length) result.push({ type: "text", value: child.value.slice(start) });
-      return result;
-    });
-  }
-  return transform;
+const MathText = lazy(() => import("./mathText"));
+const RichText = lazy(() => import("./richText"));
+
+export function Rich({ text, diagnostics }: { text: string; diagnostics?: Translate }) {
+  if (!/[\n$*_<>&`~^+=\[\]#]|^[>-]/u.test(text)) return <p>{text}</p>;
+  const fallback = <p className="rich-fallback">{text}</p>;
+  return <ChunkBoundary fallback={fallback} key={text}><Suspense fallback={fallback}>
+    {text.includes("$") ? <MathText text={text} diagnostics={diagnostics} /> : <RichText text={text} />}
+  </Suspense></ChunkBoundary>;
 }
 
-export function Rich({ text }: { text: string }) {
-  return <Markdown skipHtml allowedElements={["p", "span", "div", "strong", "em", "u", "mark", "sub", "sup", "ul", "ol", "li", "br",
-    "pre", "code", "math", "semantics", "annotation", "mrow", "mi", "mn", "mo", "msup", "msub", "mfrac", "msqrt", "mtext",
-    "mtable", "mtr", "mtd", "munder", "mover", "munderover", "mstyle", "mspace", "mroot"]} unwrapDisallowed
-    remarkPlugins={[remarkMath, extraFormatting]} rehypePlugins={[[rehypeKatex, { trust: false, output: "htmlAndMathml" }]]}>{text}</Markdown>;
+export type CardMotion = { kind: "flip" | "next" | "previous"; target: string };
+export function CardFace({ text, identity, motion }: { text: string; identity: string; motion?: CardMotion }) {
+  const node = useRef<HTMLSpanElement>(null);
+  const last = useRef(motion);
+  const [long, setLong] = useState(false);
+  useLayoutEffect(() => {
+    const element = node.current;
+    if (!element) return;
+    let width = -1, font = "";
+    const region=element.parentElement!;
+    const measure = () => {
+      const currentFont=getComputedStyle(region).fontSize;
+      if (Math.abs(width - region.clientWidth) < 1 && currentFont===font) return;
+      width = region.clientWidth; font=currentFont;
+      const previous=element.dataset.layout;
+      element.dataset.layout="short";
+      const line = parseFloat(getComputedStyle(element).lineHeight) || 24;
+      const dense=text.includes("\n") || element.scrollHeight > 2.15 * line;
+      element.dataset.layout=previous??"short";
+      setLong(dense);
+    };
+    measure();
+    const observer = new ResizeObserver(measure); observer.observe(region);
+    return () => observer.disconnect();
+  }, [text]);
+  useLayoutEffect(() => {
+    const element = node.current;
+    const changed = motion !== last.current;
+    last.current = motion;
+    if (!element || !changed || motion?.target !== identity) return;
+    element.removeAttribute("data-card-motion");
+    void element.offsetWidth;
+    element.setAttribute("data-card-motion", motion.kind);
+    const clear = () => element.removeAttribute("data-card-motion");
+    element.addEventListener("animationend", clear, { once: true });
+    const timer = window.setTimeout(clear, 180);
+    return () => { clearTimeout(timer); element.removeEventListener("animationend", clear); clear(); };
+  }, [identity, motion]);
+  return <span aria-live="polite" className="card-face-region"><span ref={node} className="card-face" data-layout={long ? "long" : "short"}><Rich text={text} /></span></span>;
+}
+
+export function SwipeHint({t}:{t:Translate}){
+  try{if(sessionStorage.getItem("lernbetter.swipe-hint")==="seen")return null;}catch{/* Optional hint. */}
+  return <p className="swipe-hint muted">{t("Przesuń w lewo, by przejść dalej, lub w prawo, by wrócić.","Swipe left for next, right for previous.")}</p>;
 }
 
 export function fileBase64(file: Blob) {
@@ -160,16 +185,20 @@ export function CardAudio({ card, side, t, settings, defaultLanguage, autoplay }
   const volume = settings.local.volume ?? settings.global.volume;
   const ref = useRef<HTMLAudioElement>(null);
   const [url, setUrl] = useState("");
+  const alive=useRef(true);
+  useEffect(()=>{alive.current=true;return()=>{alive.current=false;};},[]);
   const [status, setStatus] = useState("");
   useEffect(() => () => { if (url) URL.revokeObjectURL(url); }, [url]);
   async function speak() {
     setStatus(t("Przygotowuję głos…", "Preparing audio…"));
     try {
-      const reply = await fetch("/api/v1/media/speech", { method: "POST", headers: { "Content-Type": "application/json" },
+      const reply = await sessionFetch("media/speech", { method: "POST", headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ text: card[side], language: card[side === "front" ? "front_language" : "back_language"] ?? defaultLanguage ?? settings.global.language,
           voice: settings.global[side === "front" ? "front_voice" : "back_voice"], speed: settings.global[side === "front" ? "front_speed" : "back_speed"] }) });
       if (!reply.ok) throw new Error(String(reply.status));
-      const next = URL.createObjectURL(await reply.blob());
+      const blob=await reply.blob();
+      if(!alive.current||sessionInvalidated)return;
+      const next = URL.createObjectURL(blob);
       setUrl(next);
       setStatus("");
       if (ref.current) {

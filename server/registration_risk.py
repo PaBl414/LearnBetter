@@ -49,6 +49,9 @@ class RegistrationRisk:
                 nonce TEXT, captcha_until INTEGER, code TEXT, code_until INTEGER,
                 waived INTEGER NOT NULL DEFAULT 0, exception_until INTEGER
             );
+            CREATE TABLE IF NOT EXISTS registration_assistance (
+                case_id TEXT PRIMARY KEY REFERENCES registration_case ON DELETE CASCADE
+            );
             CREATE INDEX IF NOT EXISTS reg_case_browser ON registration_case(browser, done);
             CREATE INDEX IF NOT EXISTS reg_case_mac ON registration_case(mac, done);
             CREATE INDEX IF NOT EXISTS reg_case_ip ON registration_case(ip, done);
@@ -194,7 +197,8 @@ class RegistrationRisk:
             nonce = secrets.token_urlsafe(24)
             db.execute("UPDATE registration_case SET nonce=?,captcha_until=? WHERE id=?",
                        (nonce, now + self.policy.captcha_ttl, case["id"]))
-        return self.reply(case, "captcha", captcha=nonce, incorrect=rotate)
+        pending = db.execute("SELECT 1 FROM registration_assistance WHERE case_id=?", (case["id"],)).fetchone()
+        return self.reply(case, "captcha", captcha=nonce, incorrect=rotate, assistance=bool(pending))
 
     def captcha_image_answer(self, nonce, browser):
         with database(self.path) as db:
@@ -206,7 +210,7 @@ class RegistrationRisk:
     def reply(case, status, **extra):
         return {"ok": False, "status": status, "case": case["id"], **extra}
 
-    def apply(self, db, signals, supplied, captcha, nonce, code, create):
+    def apply(self, db, signals, supplied, captcha, nonce, code, create, *, assistance=False):
         now = int(self.clock())
         rules = self.policy
         self.cleanup(db, now)
@@ -239,6 +243,9 @@ class RegistrationRisk:
                 return self.reply(case, "admin", incorrect=bool(code)), None
         elif not exception and tier >= rules.wait_bands[-1][0]:
             if case["solved"] is None:
+                if assistance and supplied == ident and signals.browser and signals.browser == case["browser"]:
+                    if db.execute("INSERT OR IGNORE INTO registration_assistance VALUES (?)", (ident,)).rowcount:
+                        self.audit(db, ident, now, "assistance_requested", score)
                 if not captcha or nonce != case["nonce"] or not nonce or case["captcha_until"] <= now:
                     self.audit(db, ident, now, "captcha", score)
                     return self.challenge(db, case, now), None
@@ -291,6 +298,16 @@ class RegistrationRisk:
                 code = secrets.token_hex(self.policy.admin_code_bytes).upper()
                 db.execute("UPDATE registration_case SET code=?,code_until=? WHERE id=?", (
                     self.digest("admin:" + ident, code), now + self.policy.admin_code_ttl, ident))
+            elif action == "verify_captcha":
+                floor = self.policy.wait_bands[-1][0]
+                if (case["solved"] is not None or not floor <= case["tier"] < self.policy.admin_score or
+                        not db.execute("DELETE FROM registration_assistance WHERE case_id=?", (ident,)).rowcount):
+                    raise ValueError("Ta sprawa nie oczekuje na potwierdzenie CAPTCHA.")
+                code = None
+                delay = next(seconds for limit, seconds in self.policy.wait_bands if case["tier"] >= limit)
+                until = max(case["wait_until"] or 0, now + delay) if case["waived"] < case["tier"] else 0
+                db.execute("""UPDATE registration_case SET solved=?,wait_until=?,nonce=NULL,captcha_until=NULL
+                    WHERE id=?""", (now, until, ident))
             elif action == "cancel":
                 code = None
                 db.execute("UPDATE registration_case SET waived=tier,wait_until=NULL,code=NULL WHERE id=?", (ident,))

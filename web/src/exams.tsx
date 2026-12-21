@@ -1,14 +1,24 @@
+import { useSessionCommand } from "./sessionCommand";
+import { BusyIndicator, useDelayed } from "./pageStatus";
+import { SaveStatus } from "./pageStatus";
+import { useConfirm } from "./accessibility";
+import { StudyUnavailable } from "./pageStatus";
+import { useUnsavedChanges } from "./unsavedChanges";
 import { useEffect, useRef, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link, useNavigate, useParams, useSearchParams } from "react-router-dom";
-import { api, envelope, type Settings } from "./api";
+import { api, errorMessage, hasFeature, envelope, type Settings } from "./api";
 import { mediaUrl, Picture } from "./cardMedia";
 import { AnswerFields, Feedback, Prompt, kinds, type Given, type Question } from "./exercises";
 import { examKey, isUnanswered, useExamDraft, type ExamResult, type ExamState, type ExamStatus } from "./examDraft";
 import type { Translate } from "./i18n";
 import { Sources } from "./assistant";
+import { SessionProfiles } from "./sessionProfiles";
+import { Modal,useModal } from "./accessibility";
 
-type Preview = { token: string; cards: number; scope: number; questions: number; distribution: Record<string, number>; maximum: number };
+type Preview = { token: string; cards: number; scope: number; questions: number; distribution: Record<string, number>; maximum: number;
+  quality?: { available: Record<string, number>; issue_count: number;
+    issues: { card: string; set: string; direction: "front" | "back"; code: string }[] } };
 type History = { id: string; status: ExamStatus; started_at: string; deadline_ms: number | null; set_id: string | null };
 type Catalog = { items: { id: string; title: string; kind: string; card_count: number }[];
   folders: { id: string; name: string }[]; tags: { id: string; name: string }[] };
@@ -27,7 +37,7 @@ export function ExamSetup({ settings, t, offline }: Props) {
   const [knowledge, setKnowledge] = useState("");
   const [count, setCount] = useState(20);
   const [minutes, setMinutes] = useState<number | null>(null);
-  const [direction, setDirection] = useState("alternating");
+  const [direction, setDirection] = useState(["front", "back"].includes(params.get("direction") ?? "") ? params.get("direction")! : "alternating");
   const [language, setLanguage] = useState(settings.global.language);
   const [mode, setMode] = useState("strict");
   const [diacritics, setDiacritics] = useState(true);
@@ -35,6 +45,8 @@ export function ExamSetup({ settings, t, offline }: Props) {
   const [seed] = useState(() => crypto.getRandomValues(new Uint32Array(1))[0] % 2147483648);
   const [preview, setPreview] = useState<Preview>();
   const [busy, setBusy] = useState(false);
+  const setupLock=useRef(false);
+  const [busyAction,setBusyAction]=useState<"preview"|"start"|null>(null);
   const [error, setError] = useState("");
   const catalog = useQuery({ queryKey: ["library", "exam-catalog"], queryFn: () => api<Catalog>("catalog") });
   const recent = useQuery({ queryKey: ["study", "exam-history"], queryFn: () => api<History[]>("exams") });
@@ -46,15 +58,17 @@ export function ExamSetup({ settings, t, offline }: Props) {
     count, direction, language, mode, diacritics, minutes, weights, seed };
   const disabled = busy || offline;
   async function inspect() {
+    if(setupLock.current||offline)return;setupLock.current=true;setBusyAction("preview");
     setError(""); setBusy(true);
     try { setPreview(await api<Preview>("exams/preview", config)); }
     catch { setPreview(undefined); setError(t("Nie udało się przygotować arkusza.", "Could not prepare the test sheet.")); }
-    finally { setBusy(false); }
+    finally { setupLock.current=false;setBusyAction(null);setBusy(false); }
   }
   async function start() {
-    if (!preview?.questions) return;
+    if (!preview?.questions || setupLock.current || offline) return;
     if (minutes && !window.confirm(t("Czas będzie biegł po zamknięciu strony. Po terminie serwer odda ostatnie potwierdzone odpowiedzi. Rozpocząć?",
       "The timer continues after you close the page. At the deadline the server submits the last confirmed answers. Start?"))) return;
+    setupLock.current=true;setBusyAction("start");
     setError(""); setBusy(true);
     try {
       const exam = await api<{ id: string }>("exams", { ...envelope(settings), settings: config, token: preview.token });
@@ -63,7 +77,7 @@ export function ExamSetup({ settings, t, offline }: Props) {
     } catch {
       setPreview(undefined);
       setError(t("Nie udało się rozpocząć. Ponownie przygotuj arkusz.", "Could not start. Prepare the sheet again."));
-    } finally { setBusy(false); }
+    } finally { setupLock.current=false;setBusyAction(null);setBusy(false); }
   }
   return <>
     <h1 id="page-title" tabIndex={-1}>{t("Test z zestawu", "Test from a set")}</h1>
@@ -120,18 +134,37 @@ export function ExamSetup({ settings, t, offline }: Props) {
               value={weights[kind] || ""} onChange={event => setWeights({ ...weights, [kind]: Number(event.target.value) })} />}
           </div>)}
         </fieldset>
-        <button className="primary" disabled={!Object.keys(weights).length}>{t("Przygotuj arkusz", "Prepare test sheet")}</button>
+        <SessionProfiles mode="exam" settings={settings} t={t} disabled={disabled} options={{count,direction,language,mode,diacritics,minutes,weights}} apply={profile=>{setCount(Number(profile.count));if(!params.has("direction"))setDirection(String(profile.direction));setLanguage(profile.language as "pl"|"en");setMode(String(profile.mode));setDiacritics(Boolean(profile.diacritics));setMinutes(profile.minutes as number|null);setWeights(profile.weights as Record<string,number>);setPreview(undefined);}}/>
+        <button className="primary" disabled={!Object.keys(weights).length||busy} aria-busy={busyAction==="preview"}>{t("Przygotuj arkusz", "Prepare test sheet")}<BusyIndicator active={busyAction==="preview"}/></button>
       </fieldset>
       {error && <p role="alert">{error}</p>}
     </form>
     {preview && <section className="panel catalog-form" aria-live="polite">
       <h2>{t("Podgląd arkusza", "Test sheet preview")}</h2>
       <p>{t("Karty", "Cards")} {preview.cards}/{count} · {t("Pytania", "Questions")} {preview.questions} · {t("Maksimum", "Maximum")} {preview.maximum} {t("pkt", "pts")}</p>
+      {preview.cards < count && <p role="status">{t("Arkusz zawiera mniej kart niż wybrano.",
+        "The test sheet contains fewer cards than requested.")}</p>}
+      {preview.quality && <>
+        <h3>{t("Dostępne pytania według typu", "Available questions by type")}</h3>
+        <ul>{Object.entries(preview.quality.available).map(([kind, amount]) =>
+          <li key={kind}>{kindName(kind, t)} · {amount}</li>)}</ul>
+        {!!preview.quality.issue_count && <details>
+          <summary>{t("Uwagi do pytań", "Question quality notes")} · {preview.quality.issue_count}</summary>
+          <ul>{preview.quality.issues.map(issue => <li key={[issue.card, issue.direction, issue.code].join("/")}>
+            {({ equivalent: t("To pytanie ma kilka możliwych odpowiedzi.", "This question has multiple possible answers."),
+                duplicate_options: t("Warianty odpowiedzi się powtarzają.", "Answer options are repeated."),
+                few_distractors: t("Za mało rozróżnialnych błędnych wariantów.", "Too few distinct wrong options."),
+                missing_audio: t("Brakuje nagrania do testu.", "The test recording is missing.") } as Record<string, string>)[issue.code]}
+            {" · "}{settings.role === "edit" && <Link to={"/edit/" + issue.set + "#card-" + issue.card + "-" + issue.direction}>
+              {t("Otwórz fiszkę", "Open card")}</Link>}
+          </li>)}</ul>
+        </details>}
+      </>}
       {!!preview.questions ? <>
         <ul>{Object.entries(preview.distribution).map(([kind, cards]) => <li key={kind}>{kindName(kind, t)} · {cards} {t("kart", "cards")}</li>)}</ul>
         {minutes !== null && <p>{t("Po upływie czasu serwer odda ostatnie zapisane odpowiedzi, także po zamknięciu strony.",
           "At the deadline, the server submits the last saved answers, even after you close the page.")}</p>}
-        <button className="primary" disabled={disabled} onClick={() => void start()}>{t("Rozpocznij test", "Start test")}</button>
+        <button className="primary" disabled={disabled} aria-busy={busyAction==="start"} onClick={() => void start()}>{t("Rozpocznij test", "Start test")}<BusyIndicator active={busyAction==="start"}/></button>
       </> : <p>{t("Brak pytań dla tych ustawień. Zmień zakres, kierunek lub typy.", "No questions fit these settings. Change the scope, direction or types.")}</p>}
     </section>}
     {!!recent.data?.length && <section className="panel">
@@ -152,9 +185,7 @@ function LocalDrafts({ draft, questions, t }: { draft: Draft; questions: Questio
         <Prompt item={question} t={t} /><AnswerFields item={question} t={t} value={entry.answers[question.id]}
           setValue={() => undefined} disabled />
       </div>)}
-      <button onClick={() => {
-        if (window.confirm(t("Usunąć ten niezapisany lokalny szkic?", "Delete this unsaved local draft?"))) draft.discardLocal(Number(lease));
-      }}>{t("Usuń lokalny szkic", "Delete local draft")}</button>
+      <DiscardDraft t={t} discard={()=>draft.discardLocal(Number(lease))}/>
     </details>)}</>;
 }
 
@@ -189,7 +220,14 @@ function ExamReview({ data, t, canCorrect, disabled, command, settings }: {
   data: ExamState; t: Translate; canCorrect: boolean; disabled: boolean; settings: Settings;
   command: (action: string, values?: object) => Promise<void>;
 }) {
+  const [before,setBefore]=useState("");
+  const history=useQuery({queryKey:["study","exam-history"],queryFn:()=>api<History[]>("exams")});
+  const comparison=useQuery({queryKey:["study","exam-compare",data.id,before,data.revision],enabled:!!before,queryFn:()=>api<Record<string,number>>("exams/"+data.id+"/compare/"+before)});
   return <section className="exam-review">
+    <section className="panel exam-no-print"><label>{t("Porównaj z innym podejściem","Compare with another attempt")}<select value={before} onChange={event=>setBefore(event.target.value)}><option value="">—</option>{history.data?.filter(item=>item.status==="closed"&&item.id!==data.id).map(item=><option key={item.id} value={item.id}>{new Date(item.started_at).toLocaleString()}</option>)}</select></label>
+    {comparison.isError&&<p role="alert">{t("Nie można porównać podejść","Could not compare attempts")}</p>}
+    {comparison.data&&<><p>{t("Wspólne pytania","Comparable questions")}: {comparison.data.common} · {t("Nieporównywalne","Not comparable")}: {comparison.data.unmatched_before} / {comparison.data.unmatched_after}</p>{comparison.data.common>0&&<ul>{([['improved','Poprawione','Improved'],['still_wrong','Nadal błędne','Still incorrect'],['worse','Pogorszone','Worse'],['still_correct','Nadal poprawne','Still correct'],['partial','Częściowo (w nadal błędnych)','Partial (among still incorrect)']] as const).map(([key,pl,en])=><li key={key}>{t(pl,en)}: {comparison.data[key]}</li>)}</ul>}</>}
+    </section>
     {data.results.map((result, index) => {
       const question = data.questions[index];
       return <article className="panel exam-question" key={result.id}>
@@ -197,7 +235,8 @@ function ExamReview({ data, t, canCorrect, disabled, command, settings }: {
         <Prompt item={question} t={t} />
         <KeySupplement question={question} result={result} t={t} />
         <Feedback item={{ ...result, prompt: "" }} t={t} allowed={canCorrect} busy={disabled} canAlias={false} settings={settings}
-          correct={(decision, criteria) => void command("correct", { attempt_id: result.id, decision, criteria })} alias={() => undefined} />
+          correct={(decision, criteria) => void command("correct", { attempt_id: result.id, decision, criteria })}
+          undo={() => void command("correct", { attempt_id: result.id, undo: true })} alias={() => undefined} />
         <Sources records={result.citations ?? []} />
         {result.issue && <p>{result.issue.excluded ? t("Wykluczone z punktacji", "Excluded from scoring") :
           t("Zgłoszone pytanie", "Reported question")} · {result.issue.reason}</p>}
@@ -229,12 +268,21 @@ export function ExamSession({ settings, t, offline }: Props) {
   const session = useQuery({ queryKey, queryFn: () => api<ExamState>("exams/" + id) });
   const data = session.data;
   const draft = useExamDraft(id, settings, offline, data);
+  useUnsavedChanges(draft.hasDraft, t("Część odpowiedzi może zniknąć po wyjściu. Opuścić test?",
+    "Some answers may be lost. Leave the test?"));
+  const [mapExpanded,setMapExpanded]=useState(false);
   const [layout, setLayout] = useState<"sheet" | "single">("single");
   const [readIndex, setReadIndex] = useState<number>();
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState("");
   const [remaining, setRemaining] = useState<number>();
+  const [reviewSubmit,setReviewSubmit]=useState(false);
+  const reviewModal=useModal();
+  useEffect(()=>{if(reviewSubmit&&data?.status!=="closed")reviewModal.open();else reviewModal.close();},[reviewSubmit,data?.status]);
   const actionBusy = useRef(false);
+  const commands = useSessionCommand();
+  const savingCommand = useDelayed(busy,180);
+  const reviewed = useRef<string | undefined>(undefined);
   const refetch = session.refetch;
   useEffect(() => {
     if (!data?.deadline_ms || data.status === "closed") return;
@@ -256,34 +304,40 @@ export function ExamSession({ settings, t, offline }: Props) {
     actionBusy.current = true;
     setBusy(true); setMessage("");
     try {
-      if ((action === "submit" || action === "pause") && !await draft.flush()) throw Error();
+      if (!commands.pending.current && (action === "submit" || action === "pause") && !await draft.flush()) {
+        if ((query.getQueryData<ExamState>(queryKey)??data).status !== "closed") throw Error();
+      }
       const latest = query.getQueryData<ExamState>(queryKey) ?? data;
       if (latest.status === "closed" && action === "pause") return;
-      if (action === "submit" && latest.status !== "closed") {
-        if (latest.missing.length && !window.confirm(t("Oddać test mimo pustych pól?", "Submit with unanswered fields?"))) return;
+      if (action === "submit" && latest.status !== "closed" && !commands.pending.current) {
+        if (!latest.can_write || latest.status!=="active") throw Error();
+        const version = JSON.stringify([latest.revision,latest.lease,latest.missing]);
+        if (!reviewSubmit || reviewed.current !== version) {
+          if(reviewSubmit)setMessage(t("Stan testu się zmienił. Sprawdź go ponownie przed oddaniem.","The exam changed. Review it again before submitting."));
+          reviewed.current=version;setReviewSubmit(true);return;
+        }
         values = { confirm_blank: latest.missing.length > 0 };
       }
-      if (action === "submit" && latest.status === "closed") return;
-      const reply = await api<ExamState>("exams/" + id + "/action", { ...envelope(settings, latest.revision),
-        operation: { action, ...values } });
+      if (action === "submit" && latest.status === "closed" && !commands.pending.current) {setReviewSubmit(false);return;}
+      const {result:reply} = await commands.send<ExamState>(settings,latest.revision,"exams/"+id+"/action",action,values,{operation:{action,...values}});
       if (["same", "variant", "retry"].includes(action)) {
         navigate((action === "retry" ? "/exercise/" : "/exam/") + reply.id);
       } else {
+        if(action==="submit")setReviewSubmit(false);
         if (action === "takeover" || action === "resume") setReadIndex(undefined);
         query.setQueryData<ExamState>(queryKey, previous => previous && previous.revision > reply.revision ? previous : reply);
       }
     } catch {
       setMessage(t("Nie udało się wykonać operacji. Sprawdź zapis i spróbuj ponownie.", "Could not complete the action. Check the save and try again."));
-      void refetch();
+      if(!commands.pending.current) void refetch();
     } finally { actionBusy.current = false; setBusy(false); }
   }
 
-  if (!data) return <p role={session.isError ? "alert" : "status"}>{session.isError ?
-    t("Nie można otworzyć testu.", "Could not open the test.") : t("Ładowanie testu…", "Loading the test…")}</p>;
+  if (!data) return <StudyUnavailable t={t} error={session.error} retry={session.isError ? () => void session.refetch() : undefined} />;
   const closed = data.status === "closed";
   const timed = data.deadline_ms !== null;
   const timedOut = timed && remaining === 0;
-  const usable = data.can_write && data.status === "active" && !timedOut && !busy;
+  const usable = data.can_write && data.status === "active" && !timedOut && !busy && !commands.uncertain;
   const answers = data.can_write && !closed ? { ...data.answers, ...draft.current.answers } : data.answers;
   const marks = data.can_write && !closed ? { ...data.marked, ...draft.current.marked } : data.marked;
   const current = readIndex ?? (data.can_write ? draft.current.position : undefined) ?? data.position;
@@ -303,14 +357,23 @@ export function ExamSession({ settings, t, offline }: Props) {
     <Link className="exam-no-print" to="/exam">{t("← Testy", "← Tests")}</Link>
     <h1 id="page-title" tabIndex={-1}>{closed ? t("Wynik testu", "Test result") : t("Arkusz testu", "Test sheet")}</h1>
     {message && <p className="exam-no-print" role="alert">{message}</p>}
+    {savingCommand&&<p role="status">{t("Zapisywanie…","Saving…")}</p>}
+    {commands.uncertain && <p role="status">{t("Nie znamy wyniku zapisu.","Save outcome unknown.")} <button disabled={offline||busy} onClick={()=>void command(commands.uncertain!.action,commands.uncertain!.values)}>{t("Sprawdź i ponów","Check and retry")}</button></p>}
     {draft.localError && <p className="exam-no-print" role="alert">{t("Pamięć lokalna jest niedostępna. Nie zamykaj strony przed zapisem.",
       "Local storage is unavailable. Keep this page open until your answers are saved.")}</p>}
     {timed && !closed && <p className="exam-no-print"><strong>{t("Pozostały czas", "Time left")} · {duration(remaining ?? data.deadline_ms! - data.server_ms)}</strong></p>}
+    {!closed && <SaveStatus t={t} phase={draft.failed?"unknown":draft.saving?"sending":draft.pending?"memory":"saved"}/>}
+    {draft.failed && <div className="exam-no-print">
+      <p role="status">{errorMessage(draft.failure, t, true) ?? t("Nie udało się potwierdzić zapisu.", "Could not confirm the save.")}
+        {" "}{t("Szkic odpowiedzi jest nadal w tej karcie.", "The answer draft is still in this tab.")}</p>
+      {draft.pending && data.can_write && <button disabled={offline || draft.saving} onClick={() => void draft.retrySave()}>
+        {t("Ponów zapis", "Retry save")}</button>}
+    </div>}
     {offline && !closed && <p className="exam-no-print" role="alert">{timed ?
-      t("Brak połączenia. Czas nadal biegnie. Odpowiedzi bez potwierdzenia zostaną zachowane jako szkic.",
-        "Offline. The timer continues. Unconfirmed answers are kept as a draft.") :
-      t("Brak połączenia. Odpowiedzi zapisują się lokalnie i trafią na serwer po powrocie połączenia.",
-        "Offline. Answers are saved locally and will sync when the connection returns.")}</p>}
+      t("Brak połączenia. Czas nadal biegnie. Nie zamykaj karty z niezapisanymi odpowiedziami.",
+        "Offline. The timer continues. Keep this tab open with unsaved answers.") :
+      t("Brak połączenia. Odpowiedzi trafią na serwer po powrocie połączenia, jeśli karta pozostanie otwarta.",
+        "Offline. Answers will sync when the connection returns if this tab stays open.")}</p>}
     {!closed && !data.can_write && <p className="exam-no-print" role="status">{t("Test jest otwarty do edycji na innym urządzeniu.",
       "Another device is editing this test.")} <button disabled={offline || busy} onClick={() => {
       if (window.confirm(t("Przejąć test z ostatnimi zapisanymi odpowiedziami?", "Take over with the last saved answers?"))) void command("takeover");
@@ -325,7 +388,7 @@ export function ExamSession({ settings, t, offline }: Props) {
         <button onClick={() => window.print()}>{t("Drukuj wynik i klucz", "Print result and answer key")}</button>
         <button disabled={busy || offline} onClick={() => void command("same")}>{t("Powtórz ten arkusz", "Repeat this sheet")}</button>
         {!data.generated && <button disabled={busy || offline} onClick={() => void command("variant")}>{t("Nowy wariant", "New variant")}</button>}
-        <Link to={"/assistant" + (cited ? "?source=" + cited.material : "")}>{t("Omów z asystentem", "Discuss with the assistant")}</Link>
+        {hasFeature(settings.capabilities, "assistant") && <Link to={"/assistant" + (cited ? "?source=" + cited.material : "")}>{t("Omów z asystentem", "Discuss with the assistant")}</Link>}
         {!!data.summary.wrong && <button className="primary" disabled={busy || offline} onClick={() => void command("retry")}>
           {t("Trenuj błędy", "Practice mistakes")} · {data.summary.wrong}</button>}
       </div>
@@ -345,15 +408,19 @@ export function ExamSession({ settings, t, offline }: Props) {
         <button aria-pressed={layout === "sheet"} onClick={() => setLayout("sheet")}>{t("Cały arkusz", "Full sheet")}</button>
         <button onClick={() => window.print()}>{t("Drukuj arkusz", "Print test sheet")}</button>
       </div>
-      <p className="exam-no-print" role="status">{t("Niepełne pytania", "Unanswered or incomplete")} · {missing.length}/{data.questions.length}
+      <p className="exam-no-print" role="status">{t("Niepełne pytania", "Unanswered or incomplete")} · {missing.length}/{data.questions.length} · {t("Do powrotu","Marked")} {data.questions.filter(question=>marks[question.id]).length}
         {data.can_write && " · " + (draft.saving ? t("Zapisywanie…", "Saving…") : draft.failed || draft.pending ?
-          t("Szkic lokalny", "Local draft") : t("Zapis potwierdzony", "Save confirmed"))}</p>
-      <nav className="exam-map exam-no-print" aria-label={t("Mapa pytań", "Question map")}>
-        {data.questions.map((question, index) => <button key={question.id} onClick={() => show(index)}
+          t("Oczekuje na zapis", "Awaiting save") : t("Zapis potwierdzony", "Save confirmed"))}</p>
+      <div className="exam-no-print exam-map-region" data-collapsible={data.questions.length>10||undefined} data-expanded={mapExpanded}>
+      <button className="exam-map-toggle" aria-expanded={mapExpanded} onClick={()=>setMapExpanded(value=>!value)}>{t("Mapa pytań","Question map")} · {current+1}/{data.questions.length}</button>
+      <nav className="exam-map" aria-label={t("Mapa pytań", "Question map")}>
+        {data.questions.map((question, index) => <button key={question.id} onClick={() => {show(index);setMapExpanded(false);requestAnimationFrame(()=>document.getElementById("exam-question-"+index)?.focus());}}
           className={missing.includes(question) ? "exam-missing" : "exam-answered"} aria-current={current === index ? "step" : undefined}
-          aria-label={t("Pytanie", "Question") + " " + (index + 1) + (marks[question.id] ? " · " + t("do powrotu", "marked for review") : "")}>
-          {index + 1}{marks[question.id] && <span aria-hidden="true"> ★</span>}</button>)}
+          aria-label={t("Pytanie", "Question") + " " + (index + 1) + " · " + (missing.includes(question)?t("brak odpowiedzi","unanswered"):t("odpowiedziano","answered")) + (marks[question.id] ? " · " + t("do powrotu", "marked for review") : "")}>
+          {index + 1}{!missing.includes(question)&&<span aria-hidden="true"> ✓</span>}{marks[question.id] && <span aria-hidden="true"> ★</span>}</button>)}
       </nav>
+      <p className="exam-map-legend"><span>✓ {t("Odpowiedziano","Answered")}</span><span className="legend-missing">{t("Brak odpowiedzi","Unanswered")}</span><span className="legend-current">{t("Bieżące","Current")}</span><span>★ {t("Do powrotu","Marked")}</span></p>
+      </div>
       {data.status === "paused" && <p className="exam-no-print" role="status">{t("Test wstrzymany.", "Test paused.")}
         {data.can_write && <button disabled={offline || busy} onClick={() => void command("resume")}>{t("Wznów", "Resume")}</button>}</p>}
       <div className="exam-live exam-no-print">
@@ -365,6 +432,8 @@ export function ExamSession({ settings, t, offline }: Props) {
                 onClick={() => draft.edit(data.lease, { marked: { [question.id]: !marks[question.id] } })}>
                 {marks[question.id] ? t("Usuń oznaczenie", "Clear review mark") : t("Oznacz do powrotu", "Mark for review")}</button>
             </div>
+            {question.id in draft.current.answers ? <p role="status">{t("Oczekuje na zapis", "Awaiting save")}</p>
+              : question.id in data.answers && <p>{t("Odpowiedź zapisana", "Answer saved")}</p>}
             <Prompt item={question} t={t} />
             <AnswerFields item={question} t={t} disabled={!usable} value={answers[question.id] ?? null}
               setValue={value => draft.edit(data.lease, { answers: { [question.id]: value } })} />
@@ -379,6 +448,14 @@ export function ExamSession({ settings, t, offline }: Props) {
         {!timed && usable && <button disabled={offline} onClick={() => void command("pause")}>{t("Wstrzymaj", "Pause")}</button>}
         <button className="primary" disabled={!usable || offline} onClick={() => void command("submit")}>{t("Oddaj test", "Submit test")}</button>
       </div>
+      <Modal modal={reviewModal} className="panel exam-no-print" aria-labelledby="review-submit-title" onClose={()=>setReviewSubmit(false)}>
+        <h2 id="review-submit-title">{t("Sprawdź przed oddaniem","Review before submitting")}</h2><p>{t("Pozostały czas","Time remaining")}: {timed?duration(remaining??0):t("Bez limitu","Unlimited")} · {draft.hasDraft?t("Oczekuje na zapis","Awaiting save"):t("Zapisano","Saved")}</p>
+        {message&&<p role="alert">{message}</p>}
+        {commands.uncertain&&<button disabled={offline||busy} onClick={()=>void command(commands.uncertain!.action,commands.uncertain!.values)}>{t("Sprawdź i ponów","Check and retry")}</button>}
+        {draft.hasDraft&&<button disabled={offline||busy} onClick={()=>void draft.flush()}>{t("Ponów zapis","Retry save")}</button>}
+        <p>{t("Braki","Unanswered")}: {missing.length}</p><div className="form-actions">{data.questions.map((question,index)=>(missing.includes(question)||marks[question.id])&&<button key={question.id} onClick={()=>{setReviewSubmit(false);show(index);}}>{index+1} {missing.includes(question)?t("Brak","Blank"):t("Do powrotu","Marked")}</button>)}</div>
+        <button disabled={!usable||offline} onClick={()=>void command("submit")}>{t("Potwierdź oddanie","Confirm submission")}</button><button data-dialog-focus onClick={()=>setReviewSubmit(false)}>{t("Wróć do arkusza","Return to sheet")}</button>
+      </Modal>
       <section className="exam-print" aria-hidden="true">
         {data.questions.map((question, index) => <article className="exam-question" key={question.id}>
           <h2>{t("Pytanie", "Question")} {index + 1} · {question.maximum} {t("pkt", "pts")}</h2>
@@ -388,4 +465,9 @@ export function ExamSession({ settings, t, offline }: Props) {
       </section>
     </>}
   </div>;
+}
+
+function DiscardDraft({t,discard}:{t:Translate;discard:()=>void}) {
+ const confirm=useConfirm();
+ return <><button onClick={async()=>{if(await confirm.ask({title:t("Usunąć lokalny szkic?","Delete local draft?"),consequence:t("Niezapisane lokalne odpowiedzi znikną.","Unsaved local answers will be lost."),accept:t("Usuń szkic","Delete draft"),cancel:t("Anuluj","Cancel")}))discard();}}>{t("Usuń lokalny szkic","Delete local draft")}</button>{confirm.dialog}</>;
 }

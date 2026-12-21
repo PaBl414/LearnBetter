@@ -90,7 +90,7 @@ class DocumentMediaTests(unittest.TestCase):
         view = self.documents.view(ident, True)
         self.assertEqual((view["status"], view["total_units"]), ("review", 1), view["error"])
         part = self.part(ident)
-        self.assertIn("polska", part["text"].lower())
+        self.assertIn("szkoła", part["text"].lower())
         self.assertGreater(part["end"], part["start"])
         self.assertEqual(self.documents.original(ident, True)[0].read_bytes(), raw)
         self.assertEqual(self.documents.audio_file(ident, True).read_bytes()[:4], b"RIFF")

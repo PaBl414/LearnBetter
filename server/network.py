@@ -13,6 +13,7 @@ import psutil
 
 PRIVATE = tuple(IPv4Network(block) for block in ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16"))
 PRIVATE_V6 = IPv6Network("fc00::/7")
+LOOPBACK = (IPv4Network("127.0.0.0/8"), IPv6Network("::1/128"))
 DEFAULT_PORT = 8443
 
 
@@ -26,6 +27,10 @@ class Listener:
     def __post_init__(self):
         if not 1 <= self.port <= 65535:
             raise ValueError("Port musi być w zakresie 1–65535.")
+        if self.address not in self.subnet or not any(
+                self.subnet.version == block.version and self.subnet.subnet_of(block)
+                for block in (*PRIVATE, PRIVATE_V6, *LOOPBACK)):
+            raise ValueError("Adres nasłuchu musi należeć do prywatnego interfejsu.")
 
     @property
     def authority(self):
@@ -64,6 +69,13 @@ def private_interfaces():
                 continue
             if any(subnet.subnet_of(block) for block in PRIVATE):
                 yield Listener(name, ip, subnet)
+
+
+def available_listener(listener):
+    if listener.address == LOCAL.address and listener.subnet == LOCAL.subnet:
+        return True
+    return any(item.name == listener.name and item.address == listener.address and item.subnet == listener.subnet
+               for item in private_interfaces())
 
 
 def neighbor_mac(address):

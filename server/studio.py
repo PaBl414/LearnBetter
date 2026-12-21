@@ -1,15 +1,16 @@
 """Durable private assistant and study-material jobs."""
 
 import json
+from io import BytesIO
 import logging
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from threading import Lock
 from time import monotonic
 from uuid import uuid4
 
 from server.ai_runtime import AIError, Interrupted, LocalAI, ensure_running
-from server.ai_sources import Retrieval, sources
-from server.backup import media_key
+from server.ai_sources import Retrieval, sources, verify_citations
 from server.catalog import Catalog
 from server.database import database, now
 from server.document_read import DocumentError
@@ -21,6 +22,7 @@ from server.studio_generate import generate, section, synthesize
 
 JOBS = "SELECT * FROM studio_job WHERE actor=?"
 ITEMS = "SELECT * FROM studio_item WHERE actor=?"
+PRIVATE_INFERENCE = Lock()
 
 
 def decode_job(row):
@@ -49,16 +51,23 @@ class Studio:
         self.retrieval = retrieval or Retrieval()
         self.media = Media(library)
         self.stopping = False
+        self.private = library.media_secret is not None
 
     def recover(self):
         with database(self.library.path, write=True) as db:
             db.execute("UPDATE studio_job SET state='queued' WHERE state='working'")
 
-    def jobs(self, actor):
+    def jobs(self, actor, editor=True):
         with database(self.library.path, snapshot=True) as db:
-            return [decode_job(row) for row in db.execute(JOBS + " ORDER BY created_at DESC,rowid DESC LIMIT 100", (actor,))]
+            jobs=[decode_job(row) for row in db.execute(JOBS + " ORDER BY created_at DESC,rowid DESC LIMIT 100", (actor,))]
+            for job in jobs:
+                if job["output"] and "sources" in job["output"]: job["output"]["sources"]=verify_citations(db,job["output"]["sources"],editor)
+            return jobs
 
     def submit(self, actor, command, kind, body, editor):
+        if self.private and kind == "assistant":
+            if not body["sources"] or body["whole"] or body["general"]:
+                raise AIError("Wybierz materiały konta, na których asystent oprze odpowiedź.")
         def apply(db):
             waiting = db.execute(JOBS + " AND state IN ('queued','working') LIMIT 6", (actor,)).fetchall()
             if len(waiting) >= 6:
@@ -66,6 +75,7 @@ class Studio:
             ident = str(uuid4())
             db.execute("INSERT INTO studio_job VALUES (?,?,?,'queued',?,NULL,NULL,?)",
                        (ident, actor, kind, encode(body | {"editor": editor}), now()))
+            self.library._event(db, "studio")
             return {"id": ident}
         return self.library._command(actor, command, "studio/job", [kind, body], apply)
 
@@ -107,6 +117,7 @@ class Studio:
             current = {key: db.execute("SELECT revision FROM material WHERE id=? AND trashed_at IS NULL", (key,)).fetchone()
                        for key in {key for key, _ in versions}}
             item["stale"] = any(current[key] is None or current[key]["revision"] != version for key, version in versions)
+            item["sources"]=verify_citations(db,item["sources"],editor)
             return item
 
     def write_item(self, db, actor, kind, title, payload, records, ident=None):
@@ -138,7 +149,7 @@ class Studio:
             digest = self.require_item(db, actor, ident)["media_digest"]
         if not digest:
             raise Missing("Podcast nie ma jeszcze ścieżki audio.")
-        path = self.library.root / media_key(digest)
+        path = self.library.media_path(digest)
         if not path.is_file():
             raise Missing("Brak zapisanego pliku podcastu.")
         return path
@@ -149,12 +160,15 @@ class Studio:
         def apply(db):
             permitted = {row["id"]: row for row in accessible}
             if item_id:
-                permitted.update({row["id"]: row for row in self.require_item(db, actor, item_id)["sources"]})
+                item=self.require_item(db, actor, item_id)
+                if command["base_revision"] and item["revision"]!=command["base_revision"]: raise Conflict("Materiał zmienił się. Odśwież wybór.")
+                permitted.update({row["id"]: row for row in item["sources"]})
             if job_id:
                 prior = db.execute(JOBS + " AND id=? AND state='done'", (actor, job_id)).fetchone()
                 if prior is None:
                     raise Missing("Brak odpowiedzi asystenta.")
                 permitted.update({row["id"]: row for row in (decode_job(prior)["output"] or {}).get("sources", [])})
+            permitted={row["id"]:row for row in verify_citations(db,list(permitted.values()),editor) if row["status"]!="unavailable"}
             verify_refs(cards, permitted.values())
             created = Catalog._create(db, title, "")
             for position, draft in enumerate(cards):
@@ -179,7 +193,17 @@ class Studio:
         return self.library._command(actor, command, "studio/start-exam", [ident], apply)
 
     def work_once(self):
-        with database(self.library.path, write=True) as db:
+        if self.private:
+            if not PRIVATE_INFERENCE.acquire(blocking=False):
+                return "busy"
+            try:
+                return False if self.stopping else self.work_job()
+            finally:
+                PRIVATE_INFERENCE.release()
+        return self.work_job()
+
+    def work_job(self):
+        with database(self.library.path, write=True, enforce_quota=False) as db:
             row = db.execute("""SELECT * FROM studio_job WHERE state='queued' ORDER BY created_at,rowid LIMIT 1""").fetchone()
             if row is None:
                 return False
@@ -200,8 +224,9 @@ class Studio:
                 if kind in {"guide", "bank", "podcast", "solution"}:
                     output = self.write_item(db, actor, kind, output["title"], output["body"], output["sources"])
                 db.execute("UPDATE studio_job SET state='done',output_json=? WHERE id=?", (encode(output), ident))
+                self.library._event(db, "studio")
         except (AIError, Missing, Conflict, DocumentError, OSError, ValueError) as error:
-            with database(self.library.path, write=True) as db:
+            with database(self.library.path, write=True, enforce_quota=False) as db:
                 if isinstance(error, Interrupted) and self.stopping:
                     state, message = "queued", None
                 else:
@@ -209,7 +234,7 @@ class Studio:
                 db.execute("UPDATE studio_job SET state=?,error=? WHERE id=? AND state='working'", (state, message, ident))
         except Exception:
             logging.getLogger(__name__).exception("Studio job failed")
-            with database(self.library.path, write=True) as db:
+            with database(self.library.path, write=True, enforce_quota=False) as db:
                 db.execute("UPDATE studio_job SET state='failed',error=? WHERE id=? AND state='working'",
                            ("Nie udało się dokończyć zadania lokalnego.", ident))
         return True
@@ -265,9 +290,10 @@ class Studio:
             if not records and not body["general"]:
                 return {"claims": [], "sources": [], "insufficient": True}
             ranked = (records[:4] if image else self.retrieval.rank(body["prompt"], records, active))
-            history = self.history_context(actor, body["thread"])
+            history = [] if self.private else self.history_context(actor, body["thread"])
             with self.runtime.session(active, visual=bool(image)) as call:
-                return answer(call, body["action"], body["prompt"], ranked, body["general"], history, image)
+                return answer(call, body["action"], body["prompt"], ranked, body["general"], history, image,
+                              strict=self.private)
         if not records:
             raise AIError("Wybrane materiały nie zawierają tekstu do opracowania.")
         if kind != "guide" and body["prompt"]:
@@ -296,11 +322,8 @@ class Studio:
             item = self.require_item(db, actor, ident)
         if item["kind"] != "podcast" or item["revision"] != revision:
             raise Conflict("Najpierw zapisz aktualny dialog.")
-        with TemporaryDirectory() as work:
-            output = Path(work) / "podcast.wav"
-            cues = synthesize(self.media, item["body"]["lines"], output, active, item["body"]["minutes"])
-            ensure_running(active)
-            with output.open("rb") as source, self.library.stage_media(source, limit=140 * 1024**2) as (path, digest, size):
+        def publish(source, cues):
+            with self.library.stage_media(source, limit=140 * 1024**2) as (path, digest, size):
                 with database(self.library.path, write=True) as db:
                     ensure_running(active)
                     current = self.require_item(db, actor, ident)
@@ -309,4 +332,21 @@ class Studio:
                     self.library.store_media(db, path, digest, size)
                     db.execute("""UPDATE studio_item SET media_digest=?,body_json=?,revision=revision+1,updated_at=?
                                   WHERE id=?""", (digest, encode(item["body"] | {"cues": cues}), now(), ident))
+            return cues
+
+        if self.private:
+            with BytesIO() as output:
+                cues = synthesize(self.media, item["body"]["lines"], output, active, item["body"]["minutes"])
+                output.seek(0)
+                try:
+                    publish(output, cues)
+                except BaseException:
+                    self.library.prune_abandoned_media()
+                    raise
+        else:
+            with TemporaryDirectory() as work:
+                output = Path(work) / "podcast.wav"
+                cues = synthesize(self.media, item["body"]["lines"], output, active, item["body"]["minutes"])
+                with output.open("rb") as source:
+                    publish(source, cues)
         return {"item": ident, "duration": cues[-1]["end"]}

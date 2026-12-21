@@ -1,6 +1,7 @@
 """Read a single document unit in a short-lived worker process."""
 
 import json
+from io import BytesIO
 import math
 from pathlib import Path, PurePosixPath
 import posixpath
@@ -64,10 +65,13 @@ def validate_header(filename, path, size):
     if kind in {"text", "markdown"}:
         if size > MAX_TEXT:
             raise DocumentError("Plik tekstowy przekracza 2 MiB.")
-        decode_text(path.read_bytes())
+        decode_text(path.getvalue() if isinstance(path, BytesIO) else path.read_bytes())
     else:
-        with path.open("rb") as stream:
-            head = stream.read(1024)
+        if isinstance(path, BytesIO):
+            head = path.getbuffer()[:1024].tobytes()
+        else:
+            with path.open("rb") as stream:
+                head = stream.read(1024)
         if kind == "pdf" and not re.search(rb"%PDF-[12]\.\d", head):
             raise DocumentError("Plik nie ma nagłówka PDF.")
         if kind in CONTENT_TYPE and not head.startswith(b"PK\x03\x04"):
@@ -271,14 +275,21 @@ def read_unit(path, kind, index, options=None):
         return office_unit(path, kind, index)
     if index != 0 or kind not in {"text", "markdown"}:
         raise DocumentError("Brak takiej części dokumentu.")
-    return 1, parts(decode_text(path.read_bytes()), [])
+    return 1, parts(decode_text(path.getvalue() if isinstance(path, BytesIO) else path.read_bytes()), [])
 
 
 def main():
     action, kind, filename, index, *arguments = sys.argv[1:]
     options = json.loads(arguments[0]) if arguments else {}
     try:
-        path, index = Path(filename), int(index)
+        if filename == "-":
+            raw = sys.stdin.buffer.read(MAX_UPLOAD + 1)
+            if not raw or len(raw) > MAX_UPLOAD:
+                raise DocumentError("Nieprawidłowy rozmiar danych dokumentu.")
+            path = BytesIO(raw)
+        else:
+            path = Path(filename)
+        index = int(index)
         if action == "preview" and kind == "pdf":
             pdf_unit(path, index, image=True, options=options)
         elif action == "preview" and kind == "image" and index == 0:

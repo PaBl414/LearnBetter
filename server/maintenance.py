@@ -3,12 +3,16 @@
 from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 import json
+import errno
+from threading import Lock
 import logging
 import os
 from pathlib import Path
 import re
 import shutil
 from tempfile import TemporaryDirectory
+from uuid import uuid4
+from zoneinfo import ZoneInfo
 
 from cryptography.exceptions import InvalidTag
 from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
@@ -17,6 +21,7 @@ from cryptography.hazmat.primitives.kdf.scrypt import Scrypt
 from server.ai_runtime import status as model_status
 from server.backup import CHUNK, make_backup, restore_backup, fingerprint
 from server.database import database
+from server.account_keys import installation_key_path, read_protected_key, write_installation_key
 
 
 MAGIC = b"LernBetterBackup\x01"
@@ -26,6 +31,128 @@ ARCHIVES = {
     "monthly": (3, r"\d{4}-\d{2}"),
 }
 logger = logging.getLogger("lernbetter.maintenance")
+PANEL_ZONE = ZoneInfo("Europe/Warsaw")
+
+
+class AccountBackupSchedule:
+    setting = "private_backup_schedule"
+
+    def __init__(self, store, security_root=None):
+        self.store = store
+        self.security_root = security_root or store.root
+        self.running = Lock()
+
+    def config(self):
+        return json.loads(self.store.setting(self.setting) or "{}")
+
+    def attempt_status(self):
+        return json.loads(self.store.setting(self.setting+"_status") or "{}")
+
+    def record_status(self, info):
+        self.store.save_setting(self.setting+"_status",json.dumps(info))
+
+    def configure(self, folder, hour, recovery):
+        directory = Path(folder).resolve(strict=True)
+        if not directory.is_dir() or directory.is_relative_to(self.security_root):
+            raise ValueError("Wybierz istniejący folder kopii poza katalogiem danych.")
+        recovery = Path(recovery)
+        if recovery.resolve().is_relative_to(directory) or recovery.resolve().is_relative_to(self.security_root):
+            raise ValueError("Zapisz klucz odzyskiwania osobno, poza folderem danych i kopii.")
+        if not 0 <= hour <= 23:
+            raise ValueError("Godzina musi być w zakresie 0–23.")
+        current = self.config()
+        key_path = installation_key_path(self.security_root, "scheduled-backup")
+        if current.get("destination") and not key_path.exists():
+            raise RuntimeError("Brak lokalnego klucza kopii automatycznych. Dotychczasowe kopie otworzysz kluczem odzyskiwania.")
+        if not key_path.exists():
+            write_installation_key(key_path, os.urandom(32))
+        # The recovery text is intentionally portable. Create it only at the owner's chosen path.
+        with os.fdopen(os.open(recovery, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "w", encoding="ascii") as output:
+            output.write(read_protected_key(key_path).hex() + "\n")
+            output.flush()
+            os.fsync(output.fileno())
+        ident = current.get("id") or uuid4().hex
+        location = directory / ("LernBetter-" + ident)
+        location.mkdir(exist_ok=True)
+        if location.is_symlink() or location.resolve() != location:
+            raise ValueError("Katalog kopii musi być zwykłym katalogiem.")
+        same = current.get("destination") == str(location)
+        self.store.save_setting(self.setting, json.dumps({"id": ident, "destination": str(location), "hour": hour,
+            "device": location.stat().st_dev, "enabled": True, "verified": current.get("verified") if same else None}))
+        self.record_status({})
+
+    def disable(self):
+        current = self.config()
+        if current:
+            self.store.save_setting(self.setting, json.dumps(current | {"enabled": False}))
+
+    @staticmethod
+    def instant(moment=None):
+        return (moment or datetime.now(timezone.utc)).astimezone(PANEL_ZONE)
+
+    def due(self, moment=None):
+        current = self.config()
+        if not current.get("enabled"):
+            return False
+        at = self.instant(moment)
+        retry = self.attempt_status().get("retry")
+        if retry:
+            return at >= datetime.fromisoformat(retry)
+        slot = (at - timedelta(days=at.hour < current["hour"])).replace(hour=current["hour"], minute=0, second=0, microsecond=0)
+        return not current.get("verified") or datetime.fromisoformat(current["verified"]) < slot
+
+    def run(self,moment=None):
+        if not self.config().get("enabled") or not self.running.acquire(blocking=False):
+            return
+        try:
+            at=self.instant(moment)
+            info=self.attempt_status()
+            info["attempt"]=at.isoformat()
+            self.record_status(info)
+            try:
+                result=self._run(moment)
+            except Exception as error:
+                count=info.get("failures",0)+1
+                code=("missing_device" if not Path(self.config()["destination"]).is_dir() or str(error)=="Nośnik kopii jest niedostępny." else
+                      "no_space" if isinstance(error,OSError) and error.errno==errno.ENOSPC else
+                      "denied" if isinstance(error,PermissionError) else
+                      "verification" if isinstance(error,ValueError) else "backup_failed")
+                info.update(failures=count,error=code,retry=(at+timedelta(minutes=(5,15,60)[min(count-1,2)])).isoformat())
+                self.record_status(info)
+                raise
+            self.record_status({"attempt":at.isoformat(),"success":at.isoformat(),"failures":0})
+            return result
+        finally:
+            self.running.release()
+
+    def _run(self, moment=None):
+        """Create and verify a single catch-up snapshot with the account service stopped."""
+        from server.account_backup import check_accounts_backup, export_accounts
+
+        current = self.config()
+        if not current.get("enabled"):
+            return
+        location = Path(current["destination"])
+        if location.is_symlink() or not location.is_dir() or location.stat().st_dev != current["device"]:
+            raise OSError("Nośnik kopii jest niedostępny.")
+        password = read_protected_key(installation_key_path(self.security_root, "scheduled-backup")).hex()
+        at = self.instant(moment)
+        name = f"accounts-{at:%Y%m%d-%H%M%S}-{uuid4().hex[:8]}.lbaccounts"
+        with TemporaryDirectory(prefix=".verify-", dir=location) as staging:
+            candidate = Path(staging) / name
+            export_accounts(self.store, candidate, password)
+            check_accounts_backup(candidate, password)
+            candidate.rename(location / name)
+        self.store.save_setting(self.setting, json.dumps(current | {"verified": at.isoformat()}))
+        pattern = re.compile(r"accounts-\d{8}-\d{6}-[a-f0-9]{8}\.lbaccounts")
+        previous = sorted(path for path in location.iterdir()
+                          if path.name != name and pattern.fullmatch(path.name) and not path.is_symlink() and path.is_file())
+        for path in previous[:-6]:
+            try:
+                path.unlink()
+            except OSError:
+                logger.warning('Nie można usunąć starszej zweryfikowanej kopii.')
+        return location / name
 
 
 @contextmanager

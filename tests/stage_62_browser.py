@@ -661,6 +661,7 @@ def journey(origin, browser, visual_dir=None, smoke=False, workshop=False, area=
     click("Oddaj test")
     text_present("Sprawdź przed oddaniem")
     click("Wróć do arkusza")
+    wait("!document.getElementById('review-submit-title')")
     click("Oddaj test")
     text_present("Sprawdź przed oddaniem")
     click("Potwierdź oddanie")
@@ -707,7 +708,7 @@ def journey(origin, browser, visual_dir=None, smoke=False, workshop=False, area=
 
     page("/progress?tab=history")
     wait("!!document.querySelector('.calendar-details')")
-    wait("document.querySelectorAll('.calendar-desktop button[tabindex=0]').length === 1")
+    wait("""document.querySelectorAll('.calendar-desktop button[tabindex="0"]').length === 1""")
     page("/progress")
     click("Reset danych nauki")
     click("Sprawdź zakres resetu")

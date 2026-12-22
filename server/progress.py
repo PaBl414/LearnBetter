@@ -153,8 +153,8 @@ class ProgressReport:
     def timezone(db):
         return ZoneInfo(Flashcards.settings(db)["timezone"])
 
-    def cards(self, db, filters):
-        cards = self.exercises.cards(db, filters)
+    def cards(self, db, filters, *, preloaded=None):
+        cards = self.exercises.cards(db, filters) if preloaded is None else preloaded
         ids = {card["id"] for card in cards}
         marks = {row["card_id"]: dict(row) for row in db.execute("""SELECT c.id AS card_id,
                 EXISTS(SELECT 1 FROM card_star s WHERE s.card_id=c.id) AS starred,
@@ -164,7 +164,8 @@ class ProgressReport:
                 LEFT JOIN flashcard_self a ON a.card_id=c.id AND a.knowledge_revision=c.knowledge_revision
                 LEFT JOIN (SELECT card_id,knowledge_revision,max(reviewed_at) AS last_review FROM flashcard_rating
                            WHERE undone_at IS NULL GROUP BY card_id,knowledge_revision) f
-                ON f.card_id=c.id AND f.knowledge_revision=c.knowledge_revision""") if row["card_id"] in ids}
+                ON f.card_id=c.id AND f.knowledge_revision=c.knowledge_revision
+                WHERE (? IS NULL OR c.material_id=?)""", (filters.get("set_id"), filters.get("set_id"))) if row["card_id"] in ids}
         return cards, marks
 
     @staticmethod
@@ -213,9 +214,9 @@ class ProgressReport:
             contributions = self.exercises.contribution(question, grade)
             yield row, record, question, grade, round_no, helped, writing, seconds, day, contributions
 
-    def compute(self, db, filters, direction, *, full=True, history_limit=60, prepared=None, instant=None):
+    def compute(self, db, filters, direction, *, full=True, history_limit=60, prepared=None, instant=None, preloaded=None):
         instant = instant or self.clock()
-        cards, flags = self.cards(db, filters)
+        cards, flags = self.cards(db, filters, preloaded=preloaded)
         card_index = {card["id"]: card for card in cards}
         wanted = ("front", "back") if direction == "both" else (direction,)
         tracks, recent = defaultdict(Direction), defaultdict(lambda: deque(maxlen=10))
@@ -281,7 +282,7 @@ class ProgressReport:
             ever += all(tracks[ident, side].ever_mastered for side in wanted)
             tally = recent[ident]
             rows.append({"id": ident, "set_id": card["material_id"], "set": labels.get(card["material_id"], ""),
-                         "term": card["front"], "state": state, "directions": directions,
+                         "term": card.get("front", ""), "state": state, "directions": directions,
                          "starred": bool(mark["starred"]), "attempts": len(tally), "errors": len(tally) - sum(tally)})
         rows.sort(key=lambda card: (-card["errors"] / max(1, card["attempts"]), -card["errors"], card["term"].casefold(), card["id"]))
         return {"cards": rows, "counts": dict(Counter(card["state"] for card in rows)),

@@ -2,6 +2,7 @@
 
 from copy import deepcopy
 from datetime import datetime, timedelta
+from hashlib import sha256
 import json
 from random import Random
 from uuid import uuid4
@@ -122,6 +123,39 @@ class Flashcards:
                                               "back_language", "knowledge_revision")}
                 | {"options": json.loads(row["options_json"])} for row in cards]
 
+    @staticmethod
+    def selected_cards(db, ids):
+        if not ids or len(ids) > 100 or len(set(ids)) != len(ids):
+            raise Conflict("Zakres musi zawierać od 1 do 100 różnych fiszek.")
+        by_id = {row["id"]: dict(row) for row in db.execute("""SELECT c.id,c.material_id,c.front,c.back,
+            c.front_language,c.back_language,c.revision,c.knowledge_revision,c.options_json
+            FROM card c JOIN material m ON c.material_id=m.id
+            WHERE c.id IN (SELECT value FROM json_each(?)) AND c.available=1 AND m.kind='set'
+            AND m.archived_at IS NULL AND m.trashed_at IS NULL""", (encode(ids),))}
+        if by_id.keys() != set(ids):
+            raise Conflict("Część wybranych fiszek jest niedostępna. Sprawdź aktualny zakres.")
+        return {ident: by_id[ident] for ident in ids}
+
+    @staticmethod
+    def selection_token(cards):
+        versions = [(key, card["material_id"], card["revision"], card["knowledge_revision"]) for key, card in cards.items()]
+        return sha256(encode(versions).encode("utf-8")).hexdigest()
+
+    def selection_preview(self, ids):
+        with database(self.library.path, snapshot=True) as db:
+            cards = self.selected_cards(db, ids)
+            if len({card["material_id"] for card in cards.values()}) != 1:
+                raise Conflict("Wybierz fiszki z jednego zestawu.")
+            instant, settings = self.clock(), self.settings(db)
+            queue, _, schedules, _ = self.queue(db, {"order": ids}, cards, instant, settings)
+            introduced = self.introduced(db, instant, settings)
+            day = day_bounds(instant, settings["timezone"])[0].isoformat()
+            used = introduced | {row[0] for row in db.execute(
+                "SELECT card FROM offline_reservation WHERE day=? AND used=0", (day,))}
+            available_without_slot = sum(key(cards[ident]) in schedules or ident in introduced for ident in queue)
+            available_now = available_without_slot + min(len(queue) - available_without_slot, max(0, settings["daily_limit"] - len(used)))
+            return {"count": len(cards), "available_now": available_now, "selection_token": self.selection_token(cards)}
+
     def start(self, actor, command, args):
         def apply(db):
             mode, set_id, origin = (args[name] for name in ("mode", "set_id", "origin"))
@@ -130,7 +164,20 @@ class Flashcards:
                 raise Conflict("Inne urządzenie otworzyło sesję. Odśwież wybór.")
             from server.study_coach import practice_batch
             batch = practice_batch(db, origin, self.clock())
-            if batch:
+            selected = args.get("selected")
+            if selected is not None:
+                if set_id is not None or origin is not None:
+                    raise Conflict("Wybierz jeden zakres fiszek.")
+                cards = self.selected_cards(db, selected)
+                token = args.get("selection_token")
+                if args.get("preview_required") and not token:
+                    raise Conflict("Sprawdź podgląd wybranej partii.")
+                if token and (len({card["material_id"] for card in cards.values()}) != 1 or token != self.selection_token(cards)):
+                    raise Conflict("Zmieniła się wybrana partia. Sprawdź aktualny podgląd.")
+                for card in cards.values():
+                    card["options"] = json.loads(card.pop("options_json"))
+                    card.pop("revision")
+            elif batch:
                 if mode != "browse" or args.get("answer_side") != batch["direction"]:
                     raise Conflict("Niewłaściwy kierunek lub tryb powtórki.")
                 wanted = dict(batch["cards"])
@@ -138,11 +185,9 @@ class Flashcards:
                         if wanted.get(card["id"]) == card["knowledge_revision"]]
                 order = {ident: index for index, (ident, _) in enumerate(batch["cards"])}
                 base.sort(key=lambda card: order[card["id"]])
+                cards = {card["id"]: card for card in base}
             else:
-                base = self.snapshot(db, set_id, origin)
-            selected = args.get("selected")
-            by_id = {card["id"]: card for card in base}
-            cards = {ident: by_id[ident] for ident in selected if ident in by_id} if selected is not None else by_id
+                cards = {card["id"]: card for card in self.snapshot(db, set_id, origin)}
             if not cards and not batch:
                 raise Conflict("Brak pełnych fiszek w tym zakresie.")
             ids, ident = list(cards), str(uuid4())

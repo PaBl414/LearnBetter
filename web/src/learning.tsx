@@ -8,13 +8,15 @@ import { BusyIndicator, useDelayed } from "./pageStatus";
 import { StudyUnavailable } from "./pageStatus";
 import { useEffect, useRef, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { Link, useNavigate, useParams, useSearchParams } from "react-router-dom";
+import { Link, useLocation, useNavigate, useParams, useSearchParams } from "react-router-dom";
 import { api, canRetryCommand, envelope, errorMessage, type Settings } from "./api";
 import { Rich } from "./cardMedia";
 import { GradeExplanation, kinds, Respond, type Grade, type Question } from "./exercises";
 import type { Translate } from "./i18n";
 import { MeaningReview } from "./assistant";
 import { SessionProfiles } from "./sessionProfiles";
+import { markBatch } from "./setView/setStudy";
+import { ReturnToSet } from "./setView/ReturnToSet";
 
 type Mode = "learn" | "write" | "dictation";
 type Goal = "quick" | "mastery" | "deadline";
@@ -82,6 +84,7 @@ export function LearningSetup(props: { settings: Settings; t: Translate; offline
   return params.get("tab")==="lesson"?<LessonSetup {...props}/>:<RegularLearningSetup {...props}/>;
 }
 function RegularLearningSetup({ settings, t, offline }: { settings: Settings; t: Translate; offline: boolean }) {
+  const {state:routeState}=useLocation();
   const [params] = useSearchParams();
   const [mode, setMode] = useState<Mode>("learn");
   const [minutes, setMinutes] = useState(() => [5, 10, 20].includes(Number(params.get("minutes"))) ? Number(params.get("minutes")) : 0);
@@ -119,7 +122,7 @@ function RegularLearningSetup({ settings, t, offline }: { settings: Settings; t:
       const session = await api<{ id: string }>("learning", { ...envelope(settings), settings: { mode, options: selectedOptions, filters, minutes: minutes || null,
         seed: crypto.getRandomValues(new Uint32Array(1))[0] % 2147483648 } });
       void query.invalidateQueries({ queryKey: [...key, "recent"] });
-      navigate("/learn/" + session.id);
+      navigate("/learn/" + session.id,{state:routeState});
     } catch { setMessage(t("Nie udało się rozpocząć. Sprawdź zakres, typy pytań i kierunek.", "Could not start. Check the scope, question types and direction.")); }
     finally { startLock.current=false; setBusy(false); }
   }
@@ -283,6 +286,7 @@ function useQuestionTime(token: string | undefined, counting: boolean) {
 
 export function LearningSession({ settings, t, offline }: { settings: Settings; t: Translate; offline: boolean }) {
   const { id = "" } = useParams();
+  const {state:routeState}=useLocation();
   const query = useQueryClient();
   const queryKey = [...key, id];
   const current = useQuery({ queryKey, queryFn: () => api<State>("learning/" + id), refetchOnMount: "always" });
@@ -321,7 +325,11 @@ export function LearningSession({ settings, t, offline }: { settings: Settings; 
       if (!commands.pending.current) await current.refetch();
     } finally { if(!commands.pending.current)setFrozen(undefined);sending.current = false; setBusy(false); }
   }
-  useEffect(()=>{ if(state?.phase==="complete") document.getElementById("page-title")?.focus({preventScroll:true}); },[state?.phase]);
+  useEffect(()=>{
+    if(state?.phase!=="complete")return;
+    document.getElementById("page-title")?.focus({preventScroll:true});
+    if(state.lesson&&state.status==="closed")markBatch(routeState?.setBatch,"finished");
+  },[state?.phase,state?.status,state?.lesson,routeState?.setBatch]);
   if (!state) return <StudyUnavailable t={t} error={current.error} retry={current.isError ? () => void current.refetch() : undefined} />;
   const disabled = busy || offline || Boolean(commands.uncertain);
   const item = state.question;
@@ -334,6 +342,7 @@ export function LearningSession({ settings, t, offline }: { settings: Settings; 
   if (state.filters.stars) goal.set("stars", "1");
   if (state.filters.errors) goal.set("errors", "1");
   return <>
+    <ReturnToSet settings={settings} t={t}/>
     <Link to="/learn">{t("← Sesje nauki", "← Learning sessions")}</Link>
     <h1 id="page-title" tabIndex={-1}>{state.lesson?state.lesson.kind==="check"?t("Sprawdzenie po lekcji","Post-lesson check"):t("Lekcja","Lesson"):modeName(state.mode, t)}</h1>
     <p className="study-minor">{t("Runda", "Round")} {state.round} · {t("Zaliczone kierunki", "Completed directions")} {state.finished}/{state.total}

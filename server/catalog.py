@@ -372,9 +372,15 @@ class Catalog:
             return {"id": ident, "count": count}
         return self._run(actor, command, "catalog/combine", [ids, title, keep_duplicates], apply)
 
-    def study(self, actor, command, ids, folder, selected):
+    def study(self, actor, command, ids, folder, selected, ordered=False):
         def apply(db):
+            if ordered and (len(ids) != 1 or folder or not selected or len(set(selected)) != len(selected)
+                            or self._material(db, ids[0])["revision"] != command["base_revision"]):
+                raise Conflict("Zakres się zmienił. Sprawdź aktualny zestaw.")
             cards = self._cards(db, ids, folder, selected)
+            if ordered:
+                indexed = {card["id"]: card for card in cards}
+                cards = [indexed[key] for key in selected]
             if not cards:
                 raise Conflict("Brak fiszek w wybranym zakresie.")
             ident = str(uuid4())
@@ -383,7 +389,8 @@ class Catalog:
             db.execute("""INSERT INTO session(id,subject_id,mode,status,snapshot_json,leading_device,started_at)
                           VALUES (?,'owner','cards','active',?,?,?)""", (ident, encode(snapshot), actor, now()))
             return {"id": ident, "count": len(cards)}
-        return self.library._command(actor, command, "catalog/study", [ids, folder, selected], apply)
+        payload = [ids, folder, selected, ordered] if ordered else [ids, folder, selected]
+        return self.library._command(actor, command, "catalog/study", payload, apply)
 
     def session(self, ident):
         with database(self.library.path) as db:
@@ -392,11 +399,33 @@ class Catalog:
                 raise Missing("Brak sesji.")
             return {"id": ident, "cards": json.loads(row[0])}
 
-    def stars(self, actor, command, material, cards, starred):
+    def stars(self, actor, command, material, cards, starred, expected=None):
         def apply(db):
-            self._cards(db, [material], selected=cards)
-            for ident in dict.fromkeys(cards):
+            if expected is None:
+                self._cards(db, [material], selected=cards)
+                changed = list(dict.fromkeys(cards))
+            else:
+                if not cards or len(cards) != len(expected) or len(cards) != len(set(cards)) or len(cards) > 100:
+                    raise Conflict("Nieprawidłowa partia gwiazdek.")
+                row = self._material(db, material)
+                if row["revision"] != command["base_revision"]:
+                    raise Conflict("Zestaw został zmieniony.")
+                before = self.star_states(db, material, cards)
+                if any(key not in before or before[key] != state for key, state in zip(cards, expected)):
+                    raise Conflict("Stan gwiazdek lub dostępność fiszek uległy zmianie.")
+                changed = [key for key, state in zip(cards, expected) if state != starred]
+            for ident in changed:
                 db.execute("INSERT OR IGNORE INTO card_star VALUES (?)" if starred
                            else "DELETE FROM card_star WHERE card_id=?", (ident,))
-            return {"count": len(set(cards))}
-        return self._run(actor, command, "catalog/stars", [material, cards, starred], apply)
+            if expected is not None and changed:
+                self.library._event(db, "library", material)
+            return {"count": len(changed)} if expected is None else {"count": len(changed), "changed": changed}
+        if expected is None:
+            return self._run(actor, command, "catalog/stars", [material, cards, starred], apply)
+        return self.library._command(actor, command, "catalog/stars", [material, cards, starred, expected], apply)
+
+    @staticmethod
+    def star_states(db, material, ids):
+        return {key: bool(starred) for key, starred in db.execute("""SELECT c.id,
+            EXISTS(SELECT 1 FROM card_star WHERE card_id=c.id) FROM card c WHERE c.material_id=?
+            AND c.available=1 AND c.id IN (SELECT value FROM json_each(?))""", (material, encode(ids)))}

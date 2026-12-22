@@ -165,6 +165,7 @@ export function useConnection() {
           add("library","catalog");add("library","recent");add("library","games");
           add("library","set-rows");add("library","set-card");
         }
+        if(topic==="preferences")add("library","set-rows");
         if(topic==="library"){add("account-storage");add("account-attachments");}
       }
       for(const key of keys.values())void client.invalidateQueries({queryKey:key});

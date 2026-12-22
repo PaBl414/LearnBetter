@@ -346,7 +346,7 @@ export function SetTools({ set, settings, t, offline }: { set: SetOverview; sett
   }
   return <>
     {!set.trashed_at && <details className="panel collection-tools"><summary>{t("Inne tryby · cały zestaw", "Other modes · entire set")}</summary><div className="form-actions catalog-actions">
-      {set.card_count > 0 && <><Link to={"/flashcards?set=" + set.id + "&answer=" + answer}>{t("Fiszki", "Flashcards")}</Link><Link to={"/learn?tab=lesson&set=" + set.id + "&direction=" + answer}>{t("Ułóż lekcję", "Plan a lesson")}</Link></>}
+      {set.card_count > 0 && !set.archived_at && <><Link to={"/flashcards?set=" + set.id + "&answer=" + answer}>{t("Fiszki", "Flashcards")}</Link><Link to={"/learn?tab=lesson&set=" + set.id + "&direction=" + answer}>{t("Ułóż lekcję", "Plan a lesson")}</Link></>}
       {set.card_count > 0 && <Link to={"/exercise?set=" + set.id + "&direction=" + answer}>{t("Ćwicz pytania", "Practice questions")}</Link>}
       {set.card_count > 0 && <Link to={"/exam?set=" + set.id + "&direction=" + answer}>{t("Test z zestawu", "Test from a set")}</Link>}
 

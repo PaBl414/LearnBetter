@@ -9,10 +9,11 @@ import subprocess
 import shutil
 import sys
 from time import monotonic
+from uuid import uuid4
 
 def execute(name,command):
     start=monotonic()
-    reason=None; skipped=0; total=None
+    reason=None; skipped=0; total=None; measurements=None
     try:
         process=subprocess.run(command,stdout=subprocess.PIPE,stderr=subprocess.STDOUT,
                                text=True,encoding="utf-8",errors="replace")
@@ -23,6 +24,8 @@ def execute(name,command):
         if match:total=int(match.group(1))
         match=re.search(r"OK \(skipped=(\d+)\)",output)
         if match:skipped=int(match.group(1))
+        if code==0 and (metric:=re.search(r"^V_METRICS (\{.*\})$",output,re.MULTILINE)):
+            measurements=json.loads(metric.group(1))
         status="passed" if code==0 else "failed"
         if name.startswith("browser-") and code==2:
             status="environment-blocked";reason="Browser executable or driver unavailable"
@@ -34,14 +37,15 @@ def execute(name,command):
     except FileNotFoundError:
         code=None;status="environment-blocked";reason="Command not found"
     return {"id":name,"status":status,"exit_code":code,"seconds":round(monotonic()-start,2),
-            "total":total,"skipped":skipped,"reason":reason}
+            "total":total,"skipped":skipped,"reason":reason} | ({"measurements":measurements} if measurements else {})
 
 def main():
     if hasattr(sys.stdout,"reconfigure"):
         sys.stdout.reconfigure(errors="backslashreplace")
     parser=argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--browser",action="store_true")
-    parser.add_argument("--area",choices=("S","T","U"),default="S")
+    parser.add_argument("--chromium-executable",type=Path)
+    parser.add_argument("--area",choices=("S","T","U","V"),default="S")
     parser.add_argument("--output",type=Path,default=Path("build/qa/report.json"))
     args=parser.parse_args()
     python=sys.executable
@@ -50,15 +54,24 @@ def main():
             ("documentation",[python,"-m","tests.check_doc_links"]),
             ("javascript",[npm,"--prefix","web","test"]),
             ("build",[npm,"--prefix","web","run","build"])]
+    if args.area=="V":
+        checks.append(("benchmark-v",[python,"-m","tests.area_v_benchmark","--baseline","c81b50e"]))
     if args.browser:
         checks += [("browser-chromium-smoke",[python,"-m","tests.stage_62_browser","chromium","--smoke"]),
                    ("browser-chromium",[python,"-m","tests.stage_62_browser","chromium"]),
                    ("browser-firefox",[python,"-m","tests.stage_62_browser","firefox"])]
     if args.browser and args.area=="U":
         checks.append(("browser-workshop",[python,"-m","tests.stage_62_browser","chromium","--workshop"]))
+    if args.browser and args.area=="V":
+        checks.extend(("browser-"+engine+"-area-v",[python,"-m","tests.stage_62_browser",engine,"--area","V"])
+                      for engine in ("chromium","firefox"))
+    if args.chromium_executable:
+        for name, command in checks:
+            if name.startswith("browser-chromium"):
+                command.extend(("--executable", str(args.chromium_executable.resolve())))
     results=[execute(name,command) for name,command in checks]
     results += [{"id":key,"status":"manual-pending"} for key in ("physical-touch","keyboard-200-percent","sound","cross-device-visual")]
-    report={"area":args.area,"system":platform.system(),"python":platform.python_version(),
+    report={"area":args.area,"run_id":str(uuid4()),"system":platform.system(),"python":platform.python_version(),
             "at":datetime.now(timezone.utc).isoformat(),"results":results}
     args.output.parent.mkdir(parents=True,exist_ok=True)
     args.output.write_text(json.dumps(report,indent=2),encoding="utf-8")

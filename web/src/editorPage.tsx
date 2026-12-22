@@ -13,6 +13,7 @@ import { useUnsavedChanges } from "./unsavedChanges";
 import { AssessmentEditor } from "./assessmentEditor";
 import { DraftMetrics, headerChanged } from "./draftMetrics";
 import { DraftIssueIndex, parsePastedTable, replaceText } from "./draftIssues";
+import { setReturnLocation } from "./viewMemory";
 
 type Version = Draft & { revision: number; saved_at?: string };
 const blank = (): Card => ({ id: randomUUID(), front: "", back: "" });
@@ -137,6 +138,7 @@ function Workspace({ id, initial, settings, t, offline }: { id: string; initial:
   const { hash, state } = useLocation();
   const studyReturn = typeof state?.studyReturn === "string" && /^\/(learn|flashcards)\/[a-f0-9-]{36}$/.test(state.studyReturn)
     ? state.studyReturn : undefined;
+  const setReturn=setReturnLocation(state?.setReturn,settings.session_context??settings.installation_id);
   const target = /^#card-([a-f0-9-]{36})(?:-(front|back))?$/.exec(hash);
   const targetId = target?.[1];
   const targetSide = target?.[2] ?? "front";
@@ -388,7 +390,8 @@ function Workspace({ id, initial, settings, t, offline }: { id: string; initial:
       assessment: { front: card.options?.assessment?.back, back: card.options?.assessment?.front } } });
 
   return <>
-    <Link to={studyReturn ?? (typeof state?.backTo === "string" ? state.backTo : "/material/" + id)}>
+    <Link to={setReturn?.pathname==="/material/"+id?setReturn:studyReturn ?? (typeof state?.backTo === "string" ? state.backTo : "/material/" + id)}
+      state={setReturn?.pathname==="/material/"+id?{setReturn:state.setReturn}:undefined}>
       {studyReturn ? t("Wróć do sesji", "Back to the session") : typeof state?.backTo === "string" ? t("← Wróć do wyników", "← Back to results") : t("← Wróć do zestawu", "← Back to set")}
     </Link>
     <h1 id="page-title" tabIndex={-1}>{t("Edytuj zestaw", "Edit set")}</h1>

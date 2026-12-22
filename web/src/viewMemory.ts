@@ -1,8 +1,66 @@
 import { useLayoutEffect, useRef } from "react";
+import { sessionNotice } from "./api";
+import { randomUUID } from "./uuid";
+import type { Side } from "./cardMedia";
+import type { SearchCriteria } from "./setView/types";
+import type { StudyPlan } from "./setView/setStudy";
 
 type Point = { y:number; anchor?:string; offset?:number; neighbors:string[] };
 const links = () => [...document.querySelectorAll<HTMLAnchorElement>("main a.set-link[id^=set-]")];
 const headerBottom = () => document.querySelector(".top")?.getBoundingClientRect().bottom ?? 0;
+const uuid = "[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}";
+const returnKeyPattern = new RegExp("^("+uuid+")\\."+uuid+"$", "i");
+export type SetPosition = {
+  id: string; number: number; offset: number;
+};
+export type SetMemory = {
+  account: string; setId: string; position?: SetPosition; direction: Side; criteria: SearchCriteria;
+  selected: string[]; selectionRevision: number; plan?: StudyPlan;
+};
+const setViews = new Map<string,SetMemory>();
+window.addEventListener(sessionNotice, ()=>setViews.clear());
+
+export function rememberSet(view: SetMemory, previousKey?: string) {
+  const existing = previousKey && readSetMemory(previousKey, view.account, view.setId);
+  const key = existing ? previousKey! : view.setId+"."+randomUUID();
+  setViews.delete(key);
+  setViews.set(key,view);
+  if(setViews.size>80)setViews.delete(setViews.keys().next().value!);
+  return key;
+}
+
+export function readSetMemory(key: unknown, account: string, setId?: string) {
+  const view = typeof key==="string" ? setViews.get(key) : undefined;
+  return view?.account===account&&(!setId||view.setId===setId)?view:undefined;
+}
+
+export function lastSetMemory(account: string, setId: string) {
+  return Array.from(setViews.values()).reverse().find(view=>view.account===account&&view.setId===setId);
+}
+
+export function setReturnLocation(key: unknown, account: string) {
+  if(typeof key!=="string")return;
+  const match=returnKeyPattern.exec(key);
+  if(!match)return;
+  const view=readSetMemory(key,account,match[1]);
+  return { pathname:"/material/"+match[1], search:view?"?answer="+view.direction:"",
+    hash:view?.position?"#card-"+view.position.id:"" };
+}
+
+export function setPosition(id: string, number: number): SetPosition {
+  const row=document.getElementById("card-"+id);
+  return {id,number,offset:row?row.getBoundingClientRect().top-headerBottom():20};
+}
+
+export function positionSetAnchor(id: string, location?: SetPosition) {
+  const element=document.getElementById("card-"+id);
+  if(!element)return;
+  const offset=location?.offset;
+  if(offset!==undefined&&offset>=0&&offset<innerHeight-headerBottom()) {
+    window.scrollBy(0,element.getBoundingClientRect().top-headerBottom()-offset);
+  }else element.scrollIntoView({block:"start"});
+  element.focus({preventScroll:true});
+}
 function snapshot(materials:boolean): Point {
   const y=window.scrollY;
   if(!materials)return {y,neighbors:[]};
@@ -28,6 +86,11 @@ export function useViewMemory({ account, path, search, hash, focus, ready }: {
     if(!ready||!account)return;
     const params=new URLSearchParams(search);params.sort();
     const key=path+"?"+params.toString();
+    // The set reader resolves its own card asynchronously before moving focus or scrolling.
+    if(/^\/material\/[^/]+$/.test(path)&&(!hash||hash.startsWith("#card-"))) {
+      lastPath.current=path;
+      return;
+    }
     const materials=path==="/library"||path==="/";
     const previous=memory.current.get(key);
     const pathChanged=lastPath.current!==path;lastPath.current=path;

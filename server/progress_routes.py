@@ -127,7 +127,7 @@ def profile_options(mode, options):
     return {key: value for key, value in validated.items() if key in allowed}
 
 
-def add_progress(app, report, goals, device):
+def add_progress(app, report, goals, device, *, private=False):
     resets = Resets(report.library, report)
 
     @app.get("/api/v1/progress/profiles/{mode}")
@@ -162,7 +162,16 @@ def add_progress(app, report, goals, device):
     def today(request: Request):
         device(request)
         with database(report.library.path, snapshot=True) as db:
-            return study_coach.agenda(db, report.clock(), goals)
+            instant = report.clock()
+            agenda = study_coach.agenda(db, instant, goals)
+            if private:
+                from server.contrast import Contrast
+                exists = db.execute("SELECT 1 FROM contrast_checkpoint WHERE status IN ('armed','active') LIMIT 1").fetchone()
+                if exists:
+                    summary = Contrast.list_view(db, instant, status="due")
+                    agenda.update(contrast_due=summary["counts"]["due"],
+                                  refresh_after_ms=min(agenda["refresh_after_ms"], summary["refresh_after_ms"]))
+            return agenda
 
     @app.get("/api/v1/progress/mistakes")
     def mistakes(request: Request, set_id: UUID | None = None,
@@ -171,8 +180,18 @@ def add_progress(app, report, goals, device):
                  status: Literal["open", "fixed", "history"] = "history"):
         device(request)
         with database(report.library.path, snapshot=True) as db:
-            return study_coach.mistakes(db, report.clock(), str(set_id) if set_id else None,
-                                       listing=listing, page=page, page_size=page_size, status=status)
+            instant, scope = report.clock(), str(set_id) if set_id else None
+            if not private:
+                return study_coach.mistakes(db, instant, scope, listing=listing, page=page, page_size=page_size, status=status)
+            from server.contrast import Contrast
+            history = list(study_coach.saved_attempts(db))
+            prepared = [evidence for _, evidence in study_coach.sequenced_attempt_evidence(db, prepared=history)]
+            data = study_coach.mistakes(db, instant, scope, listing=listing, page=page, page_size=page_size, status=status,
+                                        prepared=prepared, include_pairs=False)
+            pairs = Contrast.list_view(db, instant, scope, prepared=history)
+            data["contrast_pairs"] = pairs["items"][:3]
+            data["refresh_after_ms"] = min(data["refresh_after_ms"], pairs["refresh_after_ms"])
+            return data
 
     @app.post("/api/v1/progress/mistakes/practice")
     def practice(request: Request, body: PracticeMistakes):

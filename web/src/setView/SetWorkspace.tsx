@@ -536,6 +536,10 @@ function SetCards({set,t,settings,offline,answer,reloadOverview,onMissingLegacy,
       settings={settings} t={t} offline={offline} saveReturn={saveReturn} onClose={()=>setPlan(undefined)}/>}
     {selected.length>0&&!planCurrent&&<div className="panel set-study-dock form-actions">
       <span>{selected.length} {t("wybranych fiszek","selected cards")} · {answer==="front"?t("Definicja → pojęcie","Definition → term"):t("Pojęcie → definicja","Term → definition")}</span>
+      {selected.length===2&&!checkingRevision&&!set.archived_at&&!set.trashed_at&&set.kind==="set"&&
+        hasFeature(settings.capabilities,"contrast_practice")&&<Link to={"/progress/contrast?"+new URLSearchParams({
+          set:set.id,cards:selected.join(","),answer
+        })}>{t("Porównaj te dwie","Compare these two")}</Link>}
       <button className="primary" disabled={offline||disabled||checkingRevision} onClick={openPlan}>{t("Ćwicz wybrane","Practice selected")}</button>
     </div>}
   </section>;

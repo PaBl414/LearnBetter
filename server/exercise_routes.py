@@ -73,6 +73,10 @@ class Alias(Command):
 
 def add_exercises(app, library, device, *, private=False):
     engine = Exercises(library)
+    if private:
+        from server.contrast_routes import contrast_call
+    else:
+        contrast_call = handled
 
     @app.post("/api/v1/exercises/preview")
     def preview(request: Request, body: Settings):
@@ -92,18 +96,18 @@ def add_exercises(app, library, device, *, private=False):
 
     @app.get("/api/v1/exercises/{ident}")
     def session(request: Request, ident: UUID):
-        return handled(engine.view, str(ident), device(request)["session_id"])
+        return contrast_call(engine.view, str(ident), device(request)["session_id"])
 
     if private:
         @app.post("/api/v1/exercises/{ident}/takeover")
         def takeover(request: Request, ident: UUID, body: Command):
             actor = device(request)["session_id"]
-            return handled(engine.takeover, str(ident), actor, body.envelope())
+            return contrast_call(engine.takeover, str(ident), actor, body.envelope())
 
     @app.post("/api/v1/exercises/{ident}/answer")
     def submit(request: Request, ident: UUID, body: Submit):
         actor = device(request)["session_id"]
-        return handled(engine.submit, str(ident), body.question_id, actor, body.envelope(), body.answer)
+        return contrast_call(engine.submit, str(ident), body.question_id, actor, body.envelope(), body.answer)
 
     @app.post("/api/v1/exercises/{ident}/correct")
     def correct(request: Request, ident: UUID, body: Correction):

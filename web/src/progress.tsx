@@ -19,7 +19,7 @@ type Report = { refresh_after_ms?:number; cards: Item[]; counts: Partial<Record<
   achievements: Record<"first_attempt" | "first_mastery" | "three_days" | "ten_mastered", boolean> };
 type ResetKind = "round" | "path" | "fsrs" | "history";
 type Reset = { kind: ResetKind; filters: { set_id: string | null }; session: string | null };
-type ResetPreview = { kind: ResetKind; cards: number; affected: number; token: string };
+type ResetPreview = { kind: ResetKind; cards: number; affected: number; token: string; contrast_checks?: number };
 type Learning = { id: string; mode: "learn" | "write" | "dictation"; round: number; phase: string };
 
 const states = ["new", "learning", "known"] as const;
@@ -109,7 +109,7 @@ function ResetControls({ settings, scope, offline, t }: { settings: Settings; sc
     finally { setBusy(false); }
   }
   async function apply() {
-    if (!preview || !await confirm.ask({title:t("Potwierdź reset","Confirm reset"),consequence:descriptions[kind]+" "+preview.affected+" "+t("pozycji. Powstanie kopia odzyskiwania.","items. A recovery backup will be created."),accept:t("Utwórz kopię i zresetuj","Back up and reset"),cancel:t("Anuluj","Cancel")})) return;
+    if (!preview || !await confirm.ask({title:t("Potwierdź reset","Confirm reset"),consequence:descriptions[kind]+" "+preview.affected+" "+t("pozycji. Powstanie kopia odzyskiwania.","items. A recovery backup will be created.")+(preview.contrast_checks ? " "+t("Reset przerwie sprawdzenia par i zachowa wskazówki. Robocze odpowiedzi zostaną usunięte także po cofnięciu resetu.","Reset interrupts pair checks and keeps memory notes. Draft answers remain discarded after undo.") : ""),accept:t("Utwórz kopię i zresetuj","Back up and reset"),cancel:t("Anuluj","Cancel")})) return;
     setBusy(true); setNotice("");
     try {
       const result = await api<{ backup: string }>("progress/reset", { ...envelope(settings), reset: data, token: preview.token });
@@ -136,6 +136,7 @@ function ResetControls({ settings, scope, offline, t }: { settings: Settings; sc
       {t("Sprawdź zakres resetu", "Preview reset scope")}</button>
       {preview && <button className="danger" disabled={busy || offline} onClick={() => void apply()}>{t("Utwórz kopię i zresetuj", "Back up and reset")}</button>}</div>
     {preview && <p role="status">{t("Karty w zakresie", "Cards in scope")} · {preview.cards} · {t("Pozycje do resetu", "Items affected")} · {preview.affected}</p>}
+    {!!preview?.contrast_checks&&<p>{t("Sprawdzenia par do przerwania","Pair checks to interrupt")} · {preview.contrast_checks}</p>}
     {notice && <p role="status">{notice}</p>}
   </details>;
 }

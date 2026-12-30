@@ -24,7 +24,7 @@ def execute(name,command):
         if match:total=int(match.group(1))
         match=re.search(r"OK \(skipped=(\d+)\)",output)
         if match:skipped=int(match.group(1))
-        if code==0 and (metric:=re.search(r"^V_METRICS (\{.*\})$",output,re.MULTILINE)):
+        if code==0 and (metric:=re.search(r"^[VW]_METRICS (\{.*\})$",output,re.MULTILINE)):
             measurements=json.loads(metric.group(1))
         status="passed" if code==0 else "failed"
         if name.startswith("browser-") and code==2:
@@ -45,7 +45,7 @@ def main():
     parser=argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--browser",action="store_true")
     parser.add_argument("--chromium-executable",type=Path)
-    parser.add_argument("--area",choices=("S","T","U","V"),default="S")
+    parser.add_argument("--area",choices=("S","T","U","V","W"),default="S")
     parser.add_argument("--output",type=Path,default=Path("build/qa/report.json"))
     args=parser.parse_args()
     python=sys.executable
@@ -62,8 +62,8 @@ def main():
                    ("browser-firefox",[python,"-m","tests.stage_62_browser","firefox"])]
     if args.browser and args.area=="U":
         checks.append(("browser-workshop",[python,"-m","tests.stage_62_browser","chromium","--workshop"]))
-    if args.browser and args.area=="V":
-        checks.extend(("browser-"+engine+"-area-v",[python,"-m","tests.stage_62_browser",engine,"--area","V"])
+    if args.browser and args.area in ("V","W"):
+        checks.extend(("browser-"+engine+"-area-"+args.area.lower(),[python,"-m","tests.stage_62_browser",engine,"--area",args.area])
                       for engine in ("chromium","firefox"))
     if args.chromium_executable:
         for name, command in checks:

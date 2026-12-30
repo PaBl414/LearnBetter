@@ -11,6 +11,7 @@ LernBetter to aplikacja do nauki w sieci lokalnej. Panel serwera działa na Wind
 
 - Strona startowa z planem na dziś, ostatnio ćwiczonymi zestawami i wznowieniem sesji. Skrót `Ctrl+K` (macOS: `Cmd+K`) otwiera wyszukiwanie funkcji.
 - Historia błędów z filtrem poprawionych kart i powtarzaniem pełnego zakresu w partiach do 100 fiszek. W pakiecie offline można wybrać kierunek nauki.
+- **Postępy → Błędy → Mylone pojęcia** (od wersji **0.5.0**) pokazują pary mylone w różnych sesjach. Możesz też wybrać dwie fiszki w zestawie, porównać odpowiedzi, zapisać własną wskazówkę i sprawdzić się bez podpowiedzi po przerwie. Dwie odpowiedzi trafiają do postępów po zakończeniu sprawdzenia.
 - Biblioteka z podziałem na strony, zapisanymi widokami i zmianą tagów wielu zaznaczonych zestawów. Przeniesienie zestawu do kosza można cofnąć z jego widoku; trwałe usunięcie nie podlega tej opcji.
 - W widoku zestawu możesz filtrować fiszki według postępów, terminu, gwiazdek i mediów. Wybór kart działa między stronami i filtrami. Tryb **Sprawdź się tutaj** odsłania odpowiedzi na żądanie i nie zapisuje postępów.
 - **Ćwicz wybrane** dzieli fiszki na partie do przeglądania, powtórek FSRS lub lekcji. Powrót do zestawu z edytora lub nauki odtwarza roboczy wybór w bieżącym logowaniu. Gwiazdki zmieniane zbiorczo można cofnąć dla fiszek, których stan nadal odpowiada zapisanej zmianie.

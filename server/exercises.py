@@ -9,6 +9,7 @@ from server.database import database, now
 from server.grading import VERSION, evaluate, result
 from server.library import Conflict, Missing, encode
 from server.questions import FALLBACKS, build, choices, public
+from server.review_scheduler import utc_now
 
 
 FILTERS = {
@@ -40,8 +41,9 @@ def reviewed_grade(question, decision, criteria, reviewer):
 
 
 class Exercises:
-    def __init__(self, library):
+    def __init__(self, library, clock=utc_now):
         self.library = library
+        self.clock = clock
 
     def cards(self, db, filters):
         conditions = [clause for key, clause in FILTERS.items() if filters.get(key)]
@@ -150,6 +152,9 @@ class Exercises:
             return self.state(db, session, snapshot, actor)
 
     def state(self, db, session, snapshot, actor):
+        if snapshot.get("contrast_checkpoint_id"):
+            from server.contrast_sessions import check_view
+            return check_view(db, session, snapshot, actor, self.clock())
         questions = snapshot["questions"]
         graded = snapshot["settings"]["graded"]
         closed = session["status"] == "closed"
@@ -217,9 +222,14 @@ class Exercises:
             self.require_revision(row, command)
             if row["status"] != "active":
                 raise Conflict("To ćwiczenie zostało zakończone.")
+            if snapshot.get("contrast_checkpoint_id"):
+                from server.contrast_sessions import require_active
+                require_active(db, row, snapshot, self.clock())
             db.execute("""UPDATE session SET leading_device=?,revision=revision+1,lease_revision=lease_revision+1
                           WHERE id=?""", (actor, ident))
             self.library._event(db, "study", ident)
+            if snapshot.get("contrast_checkpoint_id"):
+                return {"taken_over": True}
             updated, snapshot = self.load(db, ident)
             return self.state(db, updated, snapshot, actor)
         return self.library._command(actor, command, "assessment/takeover", ident, apply)
@@ -234,6 +244,9 @@ class Exercises:
             question = snapshot["questions"][index]
             if question_id != question["id"]:
                 raise Conflict("To nie jest bieżące pytanie.")
+            if snapshot.get("contrast_checkpoint_id"):
+                from server.contrast_sessions import submit_check
+                return submit_check(self, db, session, snapshot, answer, self.clock())
             grade = evaluate(question, answer)
             card, knowledge, _ = question["refs"][0]
             attached_card = card if db.execute("SELECT 1 FROM card WHERE id=?", (card,)).fetchone() else None
@@ -316,6 +329,8 @@ class Exercises:
         def apply(db):
             session, snapshot = self.load(db, ident)
             self.require_revision(session, command)
+            if snapshot.get("contrast_checkpoint_id"):
+                raise Conflict("Powtórkę tej pary rozpocznij w widoku mylonych pojęć.")
             if session["status"] != "closed" or (snapshot["settings"]["graded"] and not reviewer):
                 raise Conflict("Kolejka jest dostępna po zakończeniu ćwiczenia.")
             state = self.state(db, session, snapshot, actor)

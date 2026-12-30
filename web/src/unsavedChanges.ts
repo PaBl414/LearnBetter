@@ -2,9 +2,10 @@ import { useEffect } from "react";
 import { useBlocker } from "react-router-dom";
 import { sessionInvalidated } from "./api";
 
-export function useUnsavedChanges(pending: boolean, message: string) {
+export function useUnsavedChanges(pending: boolean, message: string, searchChanges = false) {
   const blocker = useBlocker(({ currentLocation, nextLocation }) =>
-    pending && !sessionInvalidated && currentLocation.pathname !== nextLocation.pathname);
+    pending && !sessionInvalidated && (currentLocation.pathname !== nextLocation.pathname ||
+      searchChanges && currentLocation.search !== nextLocation.search));
   useEffect(() => {
     if (blocker.state !== "blocked") return;
     if (window.confirm(message)) blocker.proceed();

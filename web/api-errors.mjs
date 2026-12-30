@@ -1,6 +1,14 @@
 const messages = {
   set_view_changed: ["Widok zestawu zmienił się. Wczytaj aktualne fiszki.","The set view changed. Load the latest cards."],
   lesson_changed: ["Zmieniono zakres lub postępy. Sprawdź nowy plan.","Scope or progress changed. Review the new plan."],
+  contrast_changed: ["Treść albo stan pary się zmieniły. Odczytaj aktualne dane.", "The content or pair state changed. Reload the current data."],
+  contrast_ineligible: ["Fiszki się zmieniły lub zestaw jest niedostępny.", "The flashcards changed or the set is unavailable."],
+  contrast_ambiguous: ["Wybierz fiszki z różnymi pytaniami i jednoznacznymi odpowiedziami. Sprawdź również aliasy.", "Choose cards with distinct prompts and unambiguous answers. Check their aliases too."],
+  contrast_locked: ["Trwa przerwa przed sprawdzeniem pary.", "The break before the pair check is in progress."],
+  contrast_closed: ["Sprawdzenie zostało przerwane lub wygasło. Wróć do pary.", "The check was interrupted or expired. Return to the pair."],
+  contrast_early: ["Przerwa jeszcze trwa. Termin jest widoczny przy parze.", "The break is still in progress. See the pair for its due time."],
+  contrast_confirm: ["Potwierdź usunięcie wskazówki.", "Confirm deletion of the memory note."],
+  contrast_answer_required: ["Wpisz odpowiedź lub wybierz jedną z opcji.", "Enter an answer or choose one option."],
   lan_unreachable: [
     "Brak połączenia z serwerem. Sprawdź, czy jesteś w tej samej sieci lokalnej (LAN) i czy serwer działa.",
     "Cannot reach the server. Check that you are on the same local network (LAN) and that the server is running."

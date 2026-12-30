@@ -6,7 +6,7 @@ import { WrittenAnswerDiff } from "./writtenAnswerDiff";
 import { StudyUnavailable } from "./pageStatus";
 import { useRef, useState, type ReactNode } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { Link, useNavigate, useParams, useSearchParams } from "react-router-dom";
+import { Link, Navigate, useNavigate, useParams, useSearchParams } from "react-router-dom";
 import { api, hasFeature, envelope, type Settings } from "./api";
 import { AudioClip, mediaUrl, Picture, Rich, type Clip, type Media } from "./cardMedia";
 import type { CatalogSet } from "./catalog";
@@ -33,6 +33,7 @@ export type Grade = { points: number; maximum: number; correct: boolean; pending
 export type Result = { id: string; question_id: string; type: string; answer: Given; grade: Grade; corrected?: boolean; model: string;
   explanation: string; prompt: string; criteria?: Criterion[]; rule_version: string; choices?: Option[]; left?: Option[] };
 type Session = { id: string; revision: number; position: number; total: number; closed: boolean;
+  contrast_check?: boolean;
   confusion_set?: string | null; graded: boolean; can_answer: boolean; question: Question | null; results: Result[];
   summary: { points: number; maximum: number; streak: number; wrong: string[]; pending: boolean } | null };
 type Catalog = { items: { id: string; title: string }[]; folders: { id: string; name: string }[]; tags: { id: string; name: string }[] };
@@ -294,6 +295,7 @@ export function Feedback({ item, t, allowed, canAlias, busy, correct, alias, set
 
 export function ExerciseSession({ settings, t, offline }: { settings: Settings; t: Translate; offline: boolean }) {
   const { id = "" } = useParams();
+  const [params] = useSearchParams();
   const key = ["study", "assessment", id];
   const query = useQueryClient();
   const navigate = useNavigate();
@@ -323,10 +325,13 @@ export function ExerciseSession({ settings, t, offline }: { settings: Settings; 
     } finally { if(!commands.pending.current)setFrozen(undefined);commandLock.current=false;setBusy(false); }
   }
   if (!data) return <StudyUnavailable t={t} error={session.error} retry={session.isError ? () => void session.refetch() : undefined} />;
+  if (data.contrast_check && (!data.closed || params.get("review") !== "1" || settings.role !== "edit"))
+    return <Navigate to={"/progress/contrast?check="+id} replace />;
   const correct = data.graded ? settings.role === "edit" && data.closed : data.can_answer;
   const disabled = busy || offline || Boolean(commands.uncertain);
   return <>
-    <Link to="/exercise">{t("← Ustawienia ćwiczeń", "← Exercise settings")}</Link>
+    <Link to={data.contrast_check ? "/progress/contrast?check="+id : "/exercise"}>{data.contrast_check ?
+      t("← Wynik sprawdzenia pary", "← Pair check result") : t("← Ustawienia ćwiczeń", "← Exercise settings")}</Link>
     <h1 id="page-title" tabIndex={-1}>{data.closed ? t("Wynik ćwiczenia", "Exercise result") : t("Ćwiczenie", "Exercise")}</h1>
     {message && <p role="status">{message}</p>}
     {savingCommand&&<p role="status">{t("Zapisywanie…","Saving…")}</p>}
@@ -342,7 +347,7 @@ export function ExerciseSession({ settings, t, offline }: { settings: Settings; 
     {data.question && <Respond key={data.question.id} item={data.question} t={t} locked={disabled || !data.can_answer}
       send={answer => command("answer", { question_id: data.question?.id, answer })} />}
     {data.closed && data.confusion_set && <Link to={"/material/" + data.confusion_set}>{t("Wróć do zestawu", "Back to the set")}</Link>}
-    {data.closed && !data.confusion_set && Boolean(data.summary?.wrong.length) && (!data.graded || settings.role === "edit") &&
+    {data.closed && !data.contrast_check && !data.confusion_set && Boolean(data.summary?.wrong.length) && (!data.graded || settings.role === "edit") &&
       <button className="primary" disabled={disabled} onClick={() => void command("retry")}>{t("Powtórz błędy", "Retry errors")} · {data.summary?.wrong.length}</button>}
     {data.results.length > 0 && <section>
       <h2>{t("Sprawdzone odpowiedzi", "Reviewed answers")}</h2>

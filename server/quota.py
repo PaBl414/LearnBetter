@@ -2,7 +2,7 @@
 
 CONTENT = ("material", "folder", "tag", "card", "editor_draft", "source", "source_fragment",
            "document_piece", "studio_item", "studio_job", "recording_chunk", "offline_pack", "offline_event",
-           "live_room", "live_member", "live_answer", "card_workshop")
+           "live_room", "live_member", "live_answer", "card_workshop", "contrast_note")
 REFERENCES = {"material_media": "digest", "card_media": "digest", "source": "digest", "live_media": "digest",
               "studio_item": "media_digest"}
 

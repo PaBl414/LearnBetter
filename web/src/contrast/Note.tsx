@@ -6,8 +6,9 @@ import { useSessionCommand } from "../sessionCommand";
 import { useUnsavedChanges } from "../unsavedChanges";
 import { contrastError, type MemoryNote, type PairDetail } from "./types";
 
-export function Note({ id, t, settings, offline, readonly = false, copy, onDirty }: {
-  id: string; t: Translate; settings: Settings; offline: boolean; readonly?: boolean; copy?: (body: string) => void; onDirty?: (dirty: boolean) => void;
+export function Note({ id, t, settings, offline, readonly = false, copy, onDirty, copied, onCopyUsed }: {
+  id: string; t: Translate; settings: Settings; offline: boolean; readonly?: boolean; copy?: (body: string) => void;
+  onDirty?: (dirty: boolean) => void; copied?: string; onCopyUsed?: () => void;
 }) {
   const [saved, setSaved] = useState<MemoryNote>();
   const [draft, setDraft] = useState("");
@@ -28,7 +29,8 @@ export function Note({ id, t, settings, offline, readonly = false, copy, onDirty
     try {
       const current = await api<MemoryNote>(path);
       setSaved(current);
-      setDraft(current.body);
+      setDraft(copied ?? current.body);
+      if (copied !== undefined) onCopyUsed?.();
     } catch (error) {
       setMessage(contrastError(error, t));
     } finally { setBusy(false); }
@@ -62,9 +64,11 @@ export function Note({ id, t, settings, offline, readonly = false, copy, onDirty
   return <section className="contrast-note">
     {message && <p role="status">{message}</p>}
     {!saved ? <button type="button" disabled={busy || offline} onClick={() => void load()}>
-      {readonly ? t("Pokaż wskazówkę", "Show memory note") : t("Otwórz wskazówkę pamięciową", "Open memory note")}</button> :
+      {readonly ? t("Pokaż wskazówkę", "Show memory note") :
+        copied ? t("Otwórz skopiowaną wskazówkę", "Open the copied memory note") :
+          t("Otwórz wskazówkę pamięciową", "Open memory note")}</button> :
       readonly ? <><p className="contrast-note-body">{saved.body || t("Brak zapisanej wskazówki.", "No saved memory note.")}</p>
-        {saved.body && copy && <button type="button" onClick={() => copy(saved.body)}>{t("Skopiuj tekst wskazówki", "Copy note text")}</button>}</> :
+        {saved.body && copy && <button type="button" onClick={() => copy(saved.body)}>{t("Skopiuj do nowej pary", "Copy to a new pair")}</button>}</> :
       <div className="catalog-form">
         <label>{t("Po czym je rozróżnię?", "How will I tell them apart?")}
           <textarea rows={3} value={draft} disabled={busy || !!commands.uncertain} onChange={event => setDraft(event.target.value)}

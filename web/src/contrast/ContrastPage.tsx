@@ -44,7 +44,9 @@ function PairRow({ pair, zone, settings, t }: Omit<Props, "offline"> & { pair: P
   </div>;
 }
 
-function PairPanel({ id, focus, t, settings, offline }: Props & { id: string; focus: string | null }) {
+function PairPanel({ id, focus, t, settings, offline, copied, copy, onCopyUsed }: Props & {
+  id: string; focus: string | null; copied?: string; copy: (body: string, set: string) => void; onCopyUsed: () => void;
+}) {
   const [practice, setPractice] = useState(false);
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState("");
@@ -115,18 +117,15 @@ function PairPanel({ id, focus, t, settings, offline }: Props & { id: string; fo
       {!pair.locked && pair.stale && <>
         <p>{t("Treść się zmieniła. Możesz wybrać aktualne fiszki i zachować tekst wcześniejszej wskazówki.", "The content changed. Choose current flashcards and keep the text of the previous memory note.")}</p>
         <Note id={id} t={t} settings={settings} offline={offline} readonly copy={body => {
-          if (window.confirm(t("Skopiować wskazówkę do schowka?", "Copy the memory note to the clipboard?"))) {
-            void navigator.clipboard.writeText(body).then(
-              () => setMessage(t("Skopiowano wskazówkę.", "Memory note copied.")),
-              error => setMessage(contrastError(error, t)));
-          }
+          if (window.confirm(t("Użyć tekstu dawnej wskazówki w nowej parze?", "Use the previous memory note in a new pair?")))
+            copy(body, pair.set_id);
         }} />
         <Link to={root + "?choose=1&set=" + pair.set_id}>{t("Wybierz aktualne fiszki", "Choose current flashcards")}</Link>
       </>}
       {canCompare && pair.cards && <>
         {pair.origin === "manual" && <p>{t("Wybrano samodzielnie", "Chosen manually")}</p>}
         <Comparison cards={pair.cards} direction={pair.direction} evidence={pair.evidence} focus={focus ?? undefined} settings={settings} t={t} />
-        <Note id={id} t={t} settings={settings} offline={offline} onDirty={setDirtyNote} />
+        <Note id={id} t={t} settings={settings} offline={offline} onDirty={setDirtyNote} copied={copied} onCopyUsed={onCopyUsed} />
         <div className="form-actions">
           <button className="primary" disabled={disabled} onClick={() => {
             if (!dirtyNote || window.confirm(t("Porzucić niezapisane zmiany wskazówki?", "Discard unsaved memory note changes?"))) {
@@ -150,6 +149,7 @@ function PairPanel({ id, focus, t, settings, offline }: Props & { id: string; fo
 
 export default function ContrastPage({ t, settings, offline }: Props) {
   const [params, setParams] = useSearchParams();
+  const [copied, setCopied] = useState<{ body: string; chooser: string; target?: string }>();
   const connected = useConnectionHealth();
   const cache = useQueryClient();
   const pair = identify(params.get("pair"));
@@ -175,10 +175,16 @@ export default function ContrastPage({ t, settings, offline }: Props) {
     <h1 id="page-title" tabIndex={-1}>{t("Mylone pojęcia", "Confused concepts")}</h1>
     {offline && <p role="status">{t("Porównania i sprawdzenia wymagają połączenia.", "Comparisons and checks require a connection.")}</p>}
     {check ? <Check key={check} id={check} pair={pair} t={t} offline={offline} settings={settings} /> :
-      pair ? <PairPanel key={pair} id={pair} focus={params.get("focus")} t={t} offline={offline} settings={settings} /> :
+      pair ? <PairPanel key={pair} id={pair} focus={params.get("focus")} t={t} offline={offline} settings={settings}
+        copied={copied?.target === pair ? copied.body : undefined} onCopyUsed={() => setCopied(undefined)} copy={(body, set) => {
+          const chooser = new URLSearchParams({ choose: "1", set, copy: "1" });
+          setCopied({ body, chooser: chooser.toString() });
+          setParams(chooser);
+        }} /> :
       choosing ? <Picker key={params.toString()} t={t} settings={settings} offline={offline}
         initialSet={set ?? ""} initialIds={ids.length === 2 ? ids : []} initialDirection={params.get("answer") === "front" ? "front" : "back"}
         initialRevisions={revisions} suggested={params.get("origin") === "suggested"} open={id => {
+          if (copied?.chooser === params.toString()) setCopied({ ...copied, target: id });
           setParams({ pair: id }); void cache.invalidateQueries({ queryKey: ["study", "contrast"] });
         }} /> : <section className="panel contrast-panel">
           <div className="form-actions">

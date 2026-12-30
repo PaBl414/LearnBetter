@@ -467,7 +467,27 @@ def journey(origin, browser, visual_dir=None, smoke=False, workshop=False, area=
         text_present("Skojarzenie testowe")
         with database(library.path) as db:
             assert db.execute("SELECT count(*) FROM attempt").fetchone()[0] == 2
-        print('W_METRICS {"manual_pairs":1,"confirmed_pairs":1,"graded_attempts":2}', flush=True)
+        pair = evaluate("new URLSearchParams(location.search).get('pair')")
+        assert pair
+        with database(library.path, write=True) as db:
+            db.execute("""UPDATE card SET knowledge_revision=knowledge_revision+1,revision=revision+1,front=front||' bis'
+                WHERE id=(SELECT a_id FROM contrast_pair WHERE id=?)""", (pair,))
+        page("/progress/contrast?pair="+pair)
+        text_present("Wymaga przeglądu")
+        click("Pokaż wskazówkę")
+        click("Skopiuj do nowej pary", dialog=True)
+        wait("document.querySelectorAll('.contrast-panel .contrast-list input').length>=2")
+        for index in (0, 1):
+            evaluate(f"document.querySelectorAll('.contrast-panel .contrast-list input')[{index}].click()")
+        click("Sprawdź parę")
+        click("Otwórz parę")
+        click("Otwórz skopiowaną wskazówkę")
+        wait("document.querySelector('.contrast-note textarea')?.value==='Skojarzenie testowe'")
+        with database(library.path) as db:
+            assert db.execute("SELECT count(*) FROM contrast_note").fetchone()[0] == 1
+        click("Zapisz wskazówkę")
+        text_present("Zapisano.")
+        print('W_METRICS {"manual_pairs":2,"confirmed_pairs":1,"graded_attempts":2}', flush=True)
         print("PASS contrast: set selection, note, delayed check, lost receipt replay, two graded answers", flush=True)
         return
 

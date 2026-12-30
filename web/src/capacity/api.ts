@@ -14,6 +14,7 @@ export type Block = {
   estimate_source: "default" | "own" | "mixed"; strengthen_count: number; available_after: string | null;
   question_ids: string[];
   last_chance_goals: string[];
+  spare_seconds: number;
 };
 export type CalendarDay = {
   day: string; cap_ms: number; active_ms: number; reserved_ms: number; planned_ms: number; free_ms: number;

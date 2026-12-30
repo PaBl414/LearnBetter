@@ -89,7 +89,8 @@ def plan_capacity(today, weekly, exceptions, goals, candidates, *, active_ms=0, 
         for index in reversed(range(HORIZON)):
             tail[index] = tail[index + 1] + 4 * window[index]
         suffix[ident] = tail
-        last[ident] = max((index for index, available in enumerate(window) if available), default=-1)
+        last[ident] = -1 if goals[ident]["deadline"] > dates[-1] else max(
+            (index for index, available in enumerate(window) if available), default=-1)
     pool = {}
     assigned, demand, served = {}, Counter(), Counter()
     pending = defaultdict(set)
@@ -174,6 +175,7 @@ def plan_capacity(today, weekly, exceptions, goals, candidates, *, active_ms=0, 
             block_id = digest([day.isoformat(), len(blocks), block_minutes, keys])[:32]
             blocks.append({"id": block_id, "day": day.isoformat(), "minutes": block_minutes, "items": items,
                            "reserve_seconds": block_minutes * 60 // 5, "estimated_seconds": work,
+                           "spare_seconds": block_minutes * 60 - work,
                            "last_chance_goals": sorted({item["lead"] for item in items if last.get(item["lead"]) == index}),
                            "available_after": max((item["until_at"] for item in items if item["until_at"]), default=None),
                            "shared_count": sum(len(item["sources"]) > 1 for item in items),

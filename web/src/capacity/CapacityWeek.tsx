@@ -90,6 +90,7 @@ export default function CapacityWeek({ profile, settings, offline, t }: {
             Object.entries(block.by_kind).map(([kind, total]) => total + " × " + (questionKinds[kind] ?? kind)).join(" · ")}</p>
           <p>{block.estimate_source === "own" ? t("Szacunek z Twoich pomiarów", "Estimate from your activity") :
             block.estimate_source === "mixed" ? t("Szacunek mieszany", "Mixed timing estimate") : t("Szacunek domyślny", "Default timing estimate")}</p>
+          {!hideTime && <p>{t("Zapas w bloku", "Time left in the block")} · {block.spare_seconds} s</p>}
           {block.strengthen_count > 0 && <p>{t("Dalsze utrwalenie", "Further practice")} · {block.strengthen_count}</p>}
           {block.available_after && block.day !== plan.today && <p>{t("Po", "After")} {
             new Date(block.available_after).toLocaleString(language, { timeZone: plan.timezone })}</p>}

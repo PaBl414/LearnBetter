@@ -27,6 +27,7 @@ from server.library import Library
 from server.network import LOCAL
 from server.quota import install
 from server.goals import Goals
+from server.lesson_planner import candidate_evidence
 from server.progress import ProgressReport, millis
 from server.study_capacity import CapacityCalendarError, CapacityChanged, StudyCapacity
 
@@ -278,6 +279,15 @@ class CapacityProfileTests(TestCase):
         self.assertIn("Tytuł prywatny", explicit)
         self.assertEqual([line for line in neutral.splitlines() if line.startswith("UID:")],
                          [line for line in explicit.splitlines() if line.startswith("UID:")])
+
+    def test_capacity_respects_correct_offline_evidence(self):
+        instant = self.instant.isoformat()
+        evidence = (("card", 1, "back", "offline", instant, True, "", ""), "session", False, False, {"helped": False})
+        cards = {"card": {"knowledge_revision": 1}}
+        with database(self.library.path) as db, patch("server.lesson_planner.attempt_evidence", return_value=[evidence]):
+            self.assertEqual(candidate_evidence(db, cards, self.instant)[3], {})
+            self.assertEqual(candidate_evidence(db, cards, self.instant, include_offline=True)[3],
+                             {("card", 1, "back"): instant})
 
 
 class CapacityAllocationTests(TestCase):

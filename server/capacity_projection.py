@@ -26,7 +26,7 @@ class CapacityProjection:
         prepared = report.prepare_attempts(db, instant)
         cards = {card["id"]: card for card in report.exercises.cards(db, {})}
         self.material_revisions = dict(db.execute("SELECT id,revision FROM material WHERE kind='set'"))
-        activity, written, errors, independent = candidate_evidence(db, cards, instant)
+        activity, written, errors, independent = candidate_evidence(db, cards, instant, include_offline=True)
         schedule = dict(db.execute("""SELECT f.card_id,f.due_at FROM flashcard_schedule f JOIN card c
                      ON f.card_id=c.id AND f.knowledge_revision=c.knowledge_revision WHERE f.due_at<=?""", (instant.isoformat(),)))
         refs, matches = defaultdict(dict), defaultdict(list)

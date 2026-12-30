@@ -80,16 +80,16 @@ def form(item, reason, available, answers):
 def canonical_scope(scope):
     return {k: sorted(v) if k in ("goal_ids", "card_ids") else v for k,v in scope.items() if v is not None}
 
-def candidate_evidence(db, cards, instant):
+def candidate_evidence(db, cards, instant, *, include_offline=False):
     evidence = list(attempt_evidence(db))
     activity = {}; written = set(); errors = set(); independent_at = {}
     reset_at={row[0]:row[1] for row in db.execute("SELECT card_id,path_at FROM progress_reset WHERE path_at IS NOT NULL")}
-    for value, _, is_text, independent, _ in evidence:
-        ident, rev, side, _, at, correct, _, _ = value
+    for value, _, is_text, independent, flags in evidence:
+        ident, rev, side, source, at, correct, _, _ = value
         key = (ident, rev, side)
         if ident in cards and cards[ident]["knowledge_revision"] == rev and side in SIDES and at>reset_at.get(ident,""):
             activity[key] = max(at, activity.get(key, ""))
-            if correct and independent:
+            if correct and (independent or include_offline and source == "offline" and not flags["helped"]):
                 independent_at[key]=max(at,independent_at.get(key,""))
                 if is_text:written.add(key)
     for item in mistakes(db,instant,full=True,status="open",prepared=evidence):

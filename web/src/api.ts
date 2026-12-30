@@ -11,7 +11,7 @@ export type Preferences = {
   hide_time: boolean; hide_streak: boolean; study_sounds: boolean; volume: number; front_voice: string; back_voice: string;
   front_speed: number; back_speed: number; letter_shortcuts: boolean;
 };
-export type Feature = "documents" | "assistant" | "studio" | "rooms" | "offline" | "exercise_takeover" | "card_workshop" | "contrast_practice" | "study_capacity";
+export type Feature = "documents" | "assistant" | "studio" | "rooms" | "offline" | "exercise_takeover" | "card_workshop" | "contrast_practice" | "study_capacity" | "image_recall";
 export type Capabilities = {
   version: 1;
   features: Partial<Record<Feature, { available: boolean; reason: string | null }>>;
@@ -167,7 +167,7 @@ export function useConnection() {
           add("library","set-rows");add("library","set-card");
         }
         if(topic==="preferences")add("library","set-rows");
-        if(topic==="library"){add("account-storage");add("account-attachments");}
+        if(topic==="library"){add("account-storage");add("account-attachments");add("study","image-recall");}
       }
       for(const key of keys.values())void client.invalidateQueries({queryKey:key});
     };

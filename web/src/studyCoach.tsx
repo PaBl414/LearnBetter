@@ -236,7 +236,7 @@ export function ResetUndo({ t, settings, offline }: { t: Translate; settings: Se
   const [message, setMessage] = useState("");
   const [busy, setBusy] = useState(false);
   const labels = { round: t("Runda", "Round"), path: t("Ścieżka nauki", "Learning path"),
-    history: t("Historia", "History"), fsrs: t("Terminy powtórek", "Review dates") } as Record<string, string>;
+    history: t("Historia", "History"), image_recall: t("Wyniki nauki z obrazów", "Image recall results"), fsrs: t("Terminy powtórek", "Review dates") } as Record<string, string>;
   async function perform(task: () => Promise<void>) {
     setBusy(true); setMessage("");
     try { await task(); }

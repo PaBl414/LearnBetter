@@ -338,13 +338,15 @@ class ProgressReport:
                              int(item["correct"]), int(item["helped"]), item["version"]])
         return output.getvalue().encode("utf-8-sig")
 
-    def ping(self, actor, stream, ident):
+    def ping(self, actor, stream, ident, device=None):
         instant = millis(self.clock())
         with database(self.library.path, write=True) as db:
             session = db.execute("""SELECT status FROM session WHERE id=? AND subject_id='owner'
                                     AND coalesce(json_extract(snapshot_json,'$.phase'),'question')<>'complete'""", (ident,)).fetchone()
             flashcards = db.execute("SELECT active FROM flashcard_player WHERE id=?", (ident,)).fetchone()
-            if not ((session and session[0] == "active") or (flashcards and flashcards[0])):
+            image = db.execute("""SELECT 1 FROM image_recall_session WHERE id=? AND leading_device=?
+                                 AND status='active'""", (ident, device)).fetchone() if device else None
+            if not ((session and session[0] == "active") or (flashcards and flashcards[0]) or image):
                 return
             last = db.execute("""SELECT id,end_ms FROM progress_activity WHERE actor=? AND stream=? AND session_id=?
                                  ORDER BY id DESC LIMIT 1""", (actor, stream, ident)).fetchone()

@@ -14,6 +14,7 @@ export function UnavailableFeature({ t, capabilities, feature, unsupported = fal
     <h1>{t("Funkcja niedostępna", "Feature unavailable")}</h1>
     <p>{unsupported ? t("Nauka offline wymaga bezpiecznego kontekstu i obsługi Service Worker.",
       "Offline study requires a secure context and Service Worker support.") :
+      feature === "image_recall" ? t("Nauka z obrazów wymaga prywatnego konta.", "Image recall requires a private account.") :
       feature === "contrast_practice" ? t("Mylone pojęcia wymagają prywatnego konta.", "Confused concepts require a private account.") :
       feature === "card_workshop" ? t("Warsztat wymaga prywatnego konta.","Workshop requires a private account.") : accountMode ? t("Ta funkcja jest dostępna w starszym trybie ze sparowanymi urządzeniami.",
         "This feature is available in the legacy mode with paired devices.") :

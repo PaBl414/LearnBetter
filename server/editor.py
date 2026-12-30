@@ -8,6 +8,7 @@ from pydantic import BaseModel, ConfigDict, Field, StringConstraints, model_vali
 
 from server.database import database, now
 from server.assessment import Assessment
+from server.image_recall import update_generations, validate_changed_geometry
 from server.library import Conflict, Missing, encode
 
 
@@ -159,7 +160,10 @@ class Editor:
         if previous["revision"] != base_revision:
             raise EditorRevisionConflict("Zestaw zmienił się na innym urządzeniu.")
         known = {row["id"]: row for row in db.execute("SELECT * FROM card WHERE material_id=?", (ident,))}
+        prior_drafts = {row["id"]: row["options"] for row in previous["rows"]}
         for row in draft["rows"]:
+            if not preserve_unchanged:
+                validate_changed_geometry(prior_drafts.get(row["id"], {}), row["options"])
             if row["id"] not in known and db.execute("SELECT 1 FROM card WHERE id=?", (row["id"],)).fetchone():
                 raise Conflict("Karta należy do innego zestawu.")
             for _, kind, digest in media_refs(row):
@@ -191,12 +195,17 @@ class Editor:
                 db.execute("""UPDATE card SET position=?,available=1,front=?,back=?,front_language=?,back_language=?,options_json=?,
                     revision=revision+?,knowledge_revision=knowledge_revision+? WHERE id=?""",
                            (position, *content, int(changes), int(meaning), card_id))
+            if self.library.media_secret:
+                prior_options = json.loads(previous_card["options_json"]) if previous_card and previous_card["available"] else {}
+                update_generations(db, card_id, prior_options, row["options"])
             db.execute("DELETE FROM card_media WHERE card_id=?", (card_id,))
             for side, _, digest in media_refs(row):
                 db.execute("INSERT OR IGNORE INTO card_media VALUES (?,?,?)", (card_id, digest, side))
             draft_rows.append(card_id)
             position += 1
         for card_id in known.keys() - wanted:
+            if self.library.media_secret and known[card_id]["available"]:
+                update_generations(db, card_id, json.loads(known[card_id]["options_json"]), {})
             db.execute("UPDATE card SET position=? WHERE id=?", (position, card_id))
             position += 1
         db.execute("""INSERT INTO editor_draft VALUES (?,?) ON CONFLICT(material_id)

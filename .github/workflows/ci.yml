@@ -51,6 +51,9 @@ jobs:
       - name: Test the shared study plan on pull requests
         if: github.event_name == 'pull_request'
         run: python -m tests.stage_62_browser chromium --area X
+      - name: Test image recall on pull requests
+        if: github.event_name == 'pull_request'
+        run: python -m tests.stage_62_browser chromium --area Y
       - name: Test the HTTP browser journey in Chromium
         if: github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/tags/')
         run: python -m tests.stage_62_browser chromium --visual-dir build/visual

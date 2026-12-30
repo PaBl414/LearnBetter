@@ -4,7 +4,7 @@ import { useEffect } from "react";
 
 export function useStudyActivity(path: string, enabled: boolean) {
   useEffect(() => {
-    const ident = /^\/(?:study|learn|exercise|exam|flashcards)\/([a-f0-9-]{36})$/i.exec(path)?.[1];
+    const ident = /^\/(?:study|learn|exercise|exam|flashcards|image-recall)\/([a-f0-9-]{36})$/i.exec(path)?.[1];
     if (!enabled || !ident) return;
     let stream = randomUUID();
     let lastInput = -Infinity;

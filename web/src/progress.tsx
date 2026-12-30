@@ -3,7 +3,7 @@ import { MistakesPanel, ResetUndo } from "./studyCoach";
 import { useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link, useSearchParams } from "react-router-dom";
-import { api, envelope, refreshInterval, useConnectionHealth, type Settings } from "./api";
+import { api, envelope, hasFeature, refreshInterval, useConnectionHealth, type Settings } from "./api";
 import { DirectionSelect, StudyGoals, type Direction, type SetItem } from "./goals";
 import type { Translate } from "./i18n";
 
@@ -17,9 +17,9 @@ type Report = { refresh_after_ms?:number; cards: Item[]; counts: Partial<Record<
   history: Event[]; today: string; timezone: string; activity_seconds: number; day_streak: number;
   calendar: { day: string; attempts: number; seconds: number }[];
   achievements: Record<"first_attempt" | "first_mastery" | "three_days" | "ten_mastered", boolean> };
-type ResetKind = "round" | "path" | "fsrs" | "history";
+type ResetKind = "round" | "path" | "fsrs" | "history" | "image_recall";
 type Reset = { kind: ResetKind; filters: { set_id: string | null }; session: string | null };
-type ResetPreview = { kind: ResetKind; cards: number; affected: number; token: string; contrast_checks?: number };
+type ResetPreview = { kind: ResetKind; cards: number; affected: number; token: string; contrast_checks?: number; regions?: number };
 type Learning = { id: string; mode: "learn" | "write" | "dictation"; round: number; phase: string };
 
 const states = ["new", "learning", "known"] as const;
@@ -34,7 +34,7 @@ const directionName = (direction: string, t: Translate) => direction === "front"
 const modeName = (mode: string, t: Translate) => ({ lesson:t("Lekcja","Lesson"), "lesson-check":t("Sprawdzenie po lekcji","Post-lesson check"), learn: t("Ucz się", "Learn"), write: t("Pisanie", "Writing"),
   dictation: t("Dyktando", "Dictation"), exam: t("Test", "Test"), questions: t("Ćwiczenia", "Exercises") })[mode] ?? mode;
 const resetName = (kind: ResetKind, t: Translate) => ({ round: t("Runda nauki", "Learning round"), path: t("Ścieżka nauki", "Learning path"),
-  fsrs: t("Terminy FSRS", "FSRS schedule"), history: t("Historia wyników", "Result history") })[kind];
+  fsrs: t("Terminy FSRS", "FSRS schedule"), image_recall: t("Wyniki nauki z obrazów", "Image recall results"), history: t("Historia wyników", "Result history") })[kind];
 
 function Calendar({ report, t, settings }: { report: Report; t: Translate; settings:Settings }) {
   const [picked,setPicked]=useState(report.today);
@@ -100,6 +100,7 @@ function ResetControls({ settings, scope, offline, t }: { settings: Settings; sc
     path: t("Otwiera nową ścieżkę opanowania w tym zakresie. Dotychczasowe wyniki pozostają w historii.",
       "Starts a fresh mastery path for this scope. Existing scores stay in history."),
     fsrs: t("Zeruje harmonogram powtórek dla wybranego zakresu.", "Clears the review schedule for this scope."),
+    image_recall: t("Czyści wyniki poszczególnych obszarów obrazów z wybranego zakresu.", "Clears region results for the selected images."),
     history: t("Czyści historię wyników na pulpicie postępów w tym zakresie.", "Clears the result timeline for this scope."),
   };
   async function inspect() {
@@ -124,7 +125,8 @@ function ResetControls({ settings, scope, offline, t }: { settings: Settings; sc
     <label>{t("Co zresetować", "Reset target")}<select value={kind} onChange={event => {
       setKind(event.target.value as ResetKind); setPreview(undefined); setNotice("");
     }}>
-      {(["round", "path", "fsrs", "history"] as const).map(item => <option key={item} value={item}>{resetName(item, t)}</option>)}
+      {(["round", "path", "fsrs", "history", "image_recall"] as const)
+        .filter(item => item !== "image_recall" || hasFeature(settings.capabilities, item)).map(item => <option key={item} value={item}>{resetName(item, t)}</option>)}
     </select></label>
     {kind === "round" && <label>{t("Sesja", "Session")}<select value={session} onChange={event => {
       setSession(event.target.value); setPreview(undefined); setNotice("");
@@ -136,6 +138,7 @@ function ResetControls({ settings, scope, offline, t }: { settings: Settings; sc
       {t("Sprawdź zakres resetu", "Preview reset scope")}</button>
       {preview && <button className="danger" disabled={busy || offline} onClick={() => void apply()}>{t("Utwórz kopię i zresetuj", "Back up and reset")}</button>}</div>
     {preview && <p role="status">{t("Karty w zakresie", "Cards in scope")} · {preview.cards} · {t("Pozycje do resetu", "Items affected")} · {preview.affected}</p>}
+    {preview?.regions !== undefined && <p>{t("Obszary obrazu z wynikami", "Image regions with results")} · {preview.regions}</p>}
     {!!preview?.contrast_checks&&<p>{t("Sprawdzenia par do przerwania","Pair checks to interrupt")} · {preview.contrast_checks}</p>}
     {notice && <p role="status">{notice}</p>}
   </details>;

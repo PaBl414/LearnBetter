@@ -43,6 +43,22 @@ class Resets:
                                          WHERE card_id IN (SELECT value FROM json_each(?))""", (json.dumps(ids),)).fetchone()[0]
         if not ids:
             raise Conflict("Brak kart w wybranym zakresie.")
+        if kind == "image_recall":
+            if not self.library.media_secret:
+                raise Conflict("Reset obrazu wymaga prywatnego konta.")
+            scope = encode(ids)
+            from server.image_recall import ImageRecall
+            recall = ImageRecall(self.library)
+            active = db.execute("""SELECT * FROM image_recall_session WHERE status='active'
+                AND card_id IN (SELECT value FROM json_each(?))""", (scope,))
+            if any(recall.current(db, row, json.loads(row["plan_json"])) is not None for row in active):
+                raise Conflict("Zakończ aktywne rundy nauki z obrazów.")
+            rows = self.capture(db, ids, reset)["image_recall"]
+            affected = len(rows)
+            regions = len({(row["card_id"], row["side"], row["region_id"]) for row in rows})
+            token = self.guard(db, ids, reset)
+            return ids, {"kind": kind, "cards": len(ids), "affected": affected, "regions": regions,
+                         "token": token, "contrast_checks": 0}
         from server.contrast import affected_cycles
         cycles = affected_cycles(db, ids) if kind in {"path", "history"} else []
         token = sha256(encode([reset, ids, version, affected, [(row["id"], row["revision"]) for row in cycles]]).encode()).hexdigest()
@@ -59,6 +75,8 @@ class Resets:
             f"SELECT * FROM {table} WHERE card_id IN (SELECT value FROM json_each(?)) ORDER BY 1,2", (scope,))]
         kind = reset["kind"]
         state = {}
+        if kind == "image_recall":
+            return {"image_recall": rows("image_recall_state")}
         if kind in {"path", "history"}:
             state["cutoffs"] = rows("progress_reset")
         if kind == "fsrs":
@@ -74,6 +92,14 @@ class Resets:
     def guard(self, db, ids, reset):
         scope = encode(ids)
         evidence = []
+        if reset["kind"] == "image_recall":
+            for table, condition, order in (
+                ("image_region_generation", "", "card_id,side,region_id,mode"),
+                ("image_recall_session", "AND status='active'", "id"),
+            ):
+                evidence.append([tuple(row) for row in db.execute(f"""SELECT * FROM {table}
+                    WHERE card_id IN (SELECT value FROM json_each(?)) {condition} ORDER BY {order}""", (scope,))])
+            return sha256(encode([ids, reset, self.capture(db, ids, reset), evidence]).encode()).hexdigest()
         for table in ("attempt", "flashcard_rating", "flashcard_self", "study_progress"):
             evidence.append([tuple(row) for row in db.execute(f"""SELECT * FROM {table}
                 WHERE card_id IN (SELECT value FROM json_each(?)) ORDER BY rowid""", (scope,))])
@@ -136,6 +162,10 @@ class Resets:
                 for schedule in previous["schedules"]:
                     from server.flashcards import Flashcards
                     Flashcards.save_memory(db, schedule["card_id"], schedule["knowledge_revision"], schedule)
+            if "image_recall" in previous:
+                db.executemany("""INSERT INTO image_recall_state VALUES (:card_id,:side,:image_digest,:region_id,
+                    :generation,:mode,:region_version,:attempts,:hits,:streak,:needs_work,:last_result,:last_at)""",
+                               previous["image_recall"])
             if "history_since" in previous:
                 db.execute("""INSERT INTO progress_config(owner,history_since_ms) VALUES('owner',?)
                              ON CONFLICT(owner) DO UPDATE SET history_since_ms=excluded.history_since_ms""",
@@ -191,11 +221,13 @@ class Resets:
                     self.reset_round(db, reset["session"])
                 elif kind == "fsrs":
                     self.reset_fsrs(db, ids)
+                elif kind == "image_recall":
+                    db.execute("DELETE FROM image_recall_state WHERE card_id IN (SELECT value FROM json_each(?))", (encode(ids),))
                 else:
                     from server.contrast import affected_cycles, cancel_cycles
                     cancel_cycles(db, affected_cycles(db, ids))
                     self.cutoff(db, ids, kind, reset["filters"])
-                if private:
+                if private and kind != "image_recall":
                     db.execute("UPDATE offline_generation SET id=?", (str(uuid4()),))
                     db.execute("DELETE FROM offline_reservation")
                 db.execute("INSERT INTO progress_undo VALUES (?,?,?,?,?,?,NULL)",

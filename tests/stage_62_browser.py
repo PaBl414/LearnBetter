@@ -319,7 +319,7 @@ def journey(origin, browser, visual_dir=None, smoke=False, workshop=False, area=
         wait(f"location.pathname === {json.dumps(path.split('?')[0])}")
 
     def text_present(value):
-        wait(f"document.body.innerText.includes({json.dumps(value)})")
+        wait(f"document.body?.innerText.includes({json.dumps(value)})")
 
     def answer():
         return wait(r"""(() => {
@@ -398,6 +398,186 @@ def journey(origin, browser, visual_dir=None, smoke=False, workshop=False, area=
         wait("!!document.querySelector('.editor-card:focus-within')")
         visuals.capture("editor-active-row", ".editor-card:focus-within textarea")
     print("PASS registration and saved import", flush=True)
+
+    if area == "Y":
+        from server.catalog import Catalog
+        from server.editor import Editor
+        from tests.image_recall_fixture import command, seed_map
+
+        [account] = store.initialized_accounts()
+        library = store.library(account)
+        card, digest, regions = seed_map(library, deck)
+        setup = "/image-recall?card=" + card + "&side=front"
+        page("/material/" + deck + "?answer=back")
+        wait("!!document.querySelector('.set-inspector')")
+        click("Ucz się z obrazu", ".set-inspector")
+        wait("location.pathname === '/image-recall'")
+        text_present("Dostępne pytania · 12")
+        click("Rozpocznij rundę")
+        wait("location.pathname.startsWith('/image-recall/')")
+        round_path = evaluate("location.pathname")
+        wait("document.querySelectorAll('.region-canvas [data-region] [fill=\"#152038\"]').length === 12")
+        assert "Żółty park" not in evaluate("document.querySelector('main').innerText")
+        # Drop the response after the real request reaches the server.
+        evaluate("""(() => { window.originalFetch = window.fetch;
+            window.fetch = (...args) => window.originalFetch(...args).then(response => {
+                if (String(args[0]).endsWith('/answer')) {
+                    window.fetch = window.originalFetch;
+                    throw TypeError('Simulated lost response');
+                }
+                return response;
+            }); })()""")
+        click("Nie pamiętam")
+        text_present("Oczekiwanie na zapis")
+        click("Ponów zapis")
+        text_present("Brak trafienia")
+        text_present("Pierwsze próby 0/1")
+        page(round_path)
+        text_present("Brak trafienia")
+        text_present("Pierwsze próby 0/1")
+        click("Zakończ rundę")
+        click("Zakończ rundę", "dialog[open]")
+        text_present("Wynik rundy")
+        text_present("Powtórz miejsca · 1")
+
+        page(setup + "&mode=locate")
+        text_present("Dostępne pytania · 12")
+        click("Rozpocznij rundę")
+        text_present("Gdzie jest")
+        click("Podpowiedź")
+        wait("document.querySelectorAll('.recall-player form .recall-region-list button').length === 2")
+        wait("""[...document.querySelectorAll('.recall-player form button')].some(
+            item => item.textContent === 'Nie pamiętam' && !item.disabled)""")
+        evaluate("document.querySelector('.recall-player form .recall-region-list button').click()")
+        click("Zatwierdź")
+        text_present("Właściwe miejsce")
+        click("Zakończ rundę")
+        click("Zakończ rundę", "dialog[open]")
+        text_present("Wynik rundy")
+
+        page(setup + "&mode=description")
+        text_present("Dostępne pytania · 12")
+        click("Rozpocznij rundę")
+        text_present("Obiekt testowy z numerem")
+        assert not evaluate("!!document.querySelector('.recall-player svg.region-canvas')")
+        heading = evaluate("document.querySelector('.recall-player h2').textContent")
+        region = next(item for item in regions if item["definition"] == heading)
+        fill(".recall-answer input", region["label"])
+        click("Zatwierdź")
+        text_present("Pierwsze próby 1/1")
+        click("Zakończ rundę")
+        click("Zakończ rundę", "dialog[open]")
+        text_present("Wynik rundy")
+
+        edit_path = "/edit/" + deck + "#card-" + card + "-front-region-" + regions[0]["id"]
+        navigate(origin + edit_path)
+        handle = ".recall-editor-map .recall-handle"
+        wait(f'!!document.querySelector("{handle}")')
+        click("Zobacz oczami ucznia", ".recall-editor")
+        wait("document.querySelectorAll('.recall-editor-map [data-region] [fill=\"#152038\"]').length === 12")
+        click("Zobacz oczami ucznia", ".recall-editor")
+        first_x = evaluate(f'document.querySelector("{handle}").getAttribute("cx")')
+        evaluate(f"""document.querySelector("{handle}").dispatchEvent(
+            new KeyboardEvent('keydown', {{ key: 'ArrowRight', shiftKey: true, bubbles: true }}))""")
+        wait(f'Math.abs(Number(document.querySelector("{handle}").getAttribute("cx")) - {first_x} - 10) < 0.00001')
+        click("Cofnij", ".recall-editor")
+        wait(f'document.querySelector("{handle}").getAttribute("cx") === {json.dumps(first_x)}')
+        click("Ponów", ".recall-editor")
+        click("Zapisz teraz")
+        text_present("Zapisano na serwerze.")
+        editor = Editor(library)
+        saved = editor.read(deck)["rows"][0]["options"]["media"]["front"]
+        assert saved["image"] == digest
+        assert abs(saved["regions"][0]["points"][0][0] - regions[0]["points"][0][0] - 10 / 1600) < .000001
+
+        large_deck = Catalog(library).create("fixture", command(library), "Large browser map", "", None)["id"]
+        large_card, _, large_regions = seed_map(library, large_deck, count=80, tall=True)
+        drag_metrics = {}
+        if protocol:
+            command_browser = protocol[0]
+            command_browser("Emulation.setDeviceMetricsOverride", width=1366, height=1000, deviceScaleFactor=1, mobile=False)
+            navigate(origin + "/edit/" + large_deck + "#card-" + large_card + "-front-region-" + large_regions[0]["id"])
+            wait(f'!!document.querySelector("{handle}")')
+            wait("document.activeElement?.id === 'recall-definition-" + large_regions[0]["id"] + "'")
+            before_drag = editor.read(large_deck)["revision"]
+            evaluate(f"""(() => {{
+                const handle = document.querySelector("{handle}");
+                const port = handle.closest('.recall-editor-map');
+                port.scrollTo(0, 0);
+                port.scrollIntoView({{block: 'center', inline: 'center', behavior: 'instant'}});
+                const svg = handle.ownerSVGElement;
+                const p = new DOMPoint(handle.cx.baseVal.value, handle.cy.baseVal.value).matrixTransform(handle.getScreenCTM());
+                // Feed four pointer moves per animation frame and count rendered
+                // previews independently of the remote protocol's round-trip time.
+                svg.setPointerCapture = () => {{}};
+                const pointer = (kind, offset, deltaY) => svg.dispatchEvent(new PointerEvent(kind, {{
+                    pointerId: 7, isPrimary: true, pointerType: 'mouse', bubbles: true,
+                    button: 0, buttons: kind === 'pointerup' ? 0 : 1, clientX: p.x + offset, clientY: p.y + deltaY
+                }}));
+                window.dragPreviews = 0;
+                new MutationObserver(() => {{ window.dragPreviews++; }})
+                    .observe(handle, {{attributes: true, attributeFilter: ['cx']}});
+                window.dragEnd = () => pointer('pointerup', 24, 12);
+                pointer('pointerdown', 0, 0);
+                const batch = start => requestAnimationFrame(() => {{
+                    for (let offset = start; offset < start + 4; offset++) pointer('pointermove', offset, 12);
+                    if (start < 21) batch(start + 4);
+                    else requestAnimationFrame(() => requestAnimationFrame(() => {{ window.dragReady = true; }}));
+                }});
+                batch(1);
+            }})()""")
+            wait("window.dragReady")
+            previews = evaluate("window.dragPreviews")
+            assert 0 < previews <= 6, previews
+            assert editor.read(large_deck)["revision"] == before_drag
+            evaluate("window.dragEnd()")
+            eventually(lambda: editor.read(large_deck)["revision"] == before_drag + 1)
+            drag_metrics = {"drag_pointer_moves": 24, "drag_preview_updates": previews, "drag_saves": 1}
+        page("/image-recall?card=" + large_card + "&side=front&mode=locate")
+        text_present("Dostępne pytania · 80")
+        click("Rozpocznij rundę")
+        wait("document.querySelectorAll('.region-canvas [data-region]').length === 80")
+        if protocol and visuals is not None:
+            visuals.capture("image-recall-large", ".recall-player form .primary")
+        if protocol:
+            command_browser = protocol[0]
+            for width in (320, 390, 768, 1366):
+                command_browser("Emulation.setDeviceMetricsOverride", width=width, height=800, deviceScaleFactor=1, mobile=False)
+                wait(f"innerWidth==={width} && document.documentElement.scrollWidth<={width}")
+            evaluate("""window.regionLatency = []; window.regionTouchStart = 0;
+                const map = document.querySelector('.recall-player-map');
+                map.addEventListener('pointerdown', () => { window.regionTouchStart = performance.now(); }, true);
+                const choices = document.querySelector('.recall-player form .recall-region-list');
+                new MutationObserver(() => {
+                    if (window.regionTouchStart && choices.querySelector('[aria-pressed=true]')) {
+                        window.regionLatency.push(performance.now() - window.regionTouchStart);
+                        window.regionTouchStart = 0;
+                    }
+                }).observe(choices, {subtree: true, attributes: true, attributeFilter: ['aria-pressed']});""")
+            for index in range(20):
+                for _ in range(20):
+                    target = evaluate(f"""(() => {{
+                        const i = {index}; const svg = document.querySelector('.region-canvas');
+                        const item = svg.querySelectorAll('[data-region]')[i].querySelector('rect,polygon');
+                        const box = item.getBBox();
+                        const point = new DOMPoint(box.x + box.width / 2, box.y + box.height * .25).matrixTransform(item.getScreenCTM());
+                        return [Math.round(point.x), Math.round(point.y)];
+                    }})()""")
+                    if 0 < target[1] < 800:
+                        break
+                    evaluate("document.querySelector('.recall-player-map').scrollBy(0, 100)")
+                x, y = target
+                command_browser("Input.dispatchTouchEvent", type="touchStart", touchPoints=[{"x": x, "y": y}])
+                command_browser("Input.dispatchTouchEvent", type="touchEnd", touchPoints=[])
+                wait(f"window.regionLatency.length === {index + 1}")
+            values = sorted(evaluate("window.regionLatency"))
+            print("Y_METRICS " + json.dumps({"regions": 80, "samples": len(values),
+                  "touch_to_selection_p95_ms": round(values[18], 2), "browser": "chromium",
+                  "touch": "emulated", "viewport": [1366, 800]} | drag_metrics), flush=True)
+            assert values[18] < 100
+        assert library.media_path(digest).is_file()
+        print("PASS image recall: three modes, lost response, refresh, result and 80 regions", flush=True)
+        return
 
     if area == "X":
         from datetime import timedelta
@@ -895,7 +1075,7 @@ if __name__ == "__main__":
     parser.add_argument("engine", choices=("chromium", "firefox"))
     parser.add_argument("--smoke",action="store_true")
     parser.add_argument("--workshop",action="store_true")
-    parser.add_argument("--area", choices=("V","W","X"))
+    parser.add_argument("--area", choices=("V","W","X","Y"))
     parser.add_argument("--executable", type=Path)
     parser.add_argument("--browser-arg", action="append", default=[])
     parser.add_argument("--visual-dir", type=Path, help="Chromium screenshot output from the temporary test account")

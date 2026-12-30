@@ -500,30 +500,37 @@ def journey(origin, browser, visual_dir=None, smoke=False, workshop=False, area=
             wait(f'!!document.querySelector("{handle}")')
             wait("document.activeElement?.id === 'recall-definition-" + large_regions[0]["id"] + "'")
             before_drag = editor.read(large_deck)["revision"]
-            drag_position = evaluate(f"""(() => {{
+            evaluate(f"""(() => {{
                 const handle = document.querySelector("{handle}");
                 const port = handle.closest('.recall-editor-map');
                 port.scrollTo(0, 0);
                 port.scrollIntoView({{block: 'center', inline: 'center', behavior: 'instant'}});
+                const svg = handle.ownerSVGElement;
                 const p = new DOMPoint(handle.cx.baseVal.value, handle.cy.baseVal.value).matrixTransform(handle.getScreenCTM());
-                const x = Math.round(p.x), y = Math.round(p.y);
+                // Feed four pointer moves per animation frame and count rendered
+                // previews independently of the remote protocol's round-trip time.
+                svg.setPointerCapture = () => {{}};
+                const pointer = (kind, offset, deltaY) => svg.dispatchEvent(new PointerEvent(kind, {{
+                    pointerId: 7, isPrimary: true, pointerType: 'mouse', bubbles: true,
+                    button: 0, buttons: kind === 'pointerup' ? 0 : 1, clientX: p.x + offset, clientY: p.y + deltaY
+                }}));
                 window.dragPreviews = 0;
                 new MutationObserver(() => {{ window.dragPreviews++; }})
                     .observe(handle, {{attributes: true, attributeFilter: ['cx']}});
-                const target = document.elementFromPoint(x, y);
-                return {{x, y, reachesMap: !!target?.closest('.recall-editor-map svg'),
-                    bounds: port.getBoundingClientRect().toJSON(), target: target?.tagName}};
+                window.dragEnd = () => pointer('pointerup', 24, 12);
+                pointer('pointerdown', 0, 0);
+                const batch = start => requestAnimationFrame(() => {{
+                    for (let offset = start; offset < start + 4; offset++) pointer('pointermove', offset, 12);
+                    if (start < 21) batch(start + 4);
+                    else requestAnimationFrame(() => requestAnimationFrame(() => {{ window.dragReady = true; }}));
+                }});
+                batch(1);
             }})()""")
-            assert drag_position["reachesMap"], drag_position
-            x, y = drag_position["x"], drag_position["y"]
-            command_browser("Input.dispatchMouseEvent", type="mousePressed", x=x, y=y, button="left", buttons=1, clickCount=1)
-            for offset in range(1, 25):
-                command_browser("Input.dispatchMouseEvent", type="mouseMoved", x=x + offset, y=y + 12, buttons=1)
-            wait("window.dragPreviews > 0")
+            wait("window.dragReady")
             previews = evaluate("window.dragPreviews")
-            assert previews <= 24
+            assert 0 < previews <= 6, previews
             assert editor.read(large_deck)["revision"] == before_drag
-            command_browser("Input.dispatchMouseEvent", type="mouseReleased", x=x + 24, y=y + 12, button="left", clickCount=1)
+            evaluate("window.dragEnd()")
             eventually(lambda: editor.read(large_deck)["revision"] == before_drag + 1)
             drag_metrics = {"drag_pointer_moves": 24, "drag_preview_updates": previews, "drag_saves": 1}
         page("/image-recall?card=" + large_card + "&side=front&mode=locate")

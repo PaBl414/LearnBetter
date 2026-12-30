@@ -1,0 +1,87 @@
+.capacity-profile {
+  padding-block: 0.75rem;
+  border-block-end: 1px solid var(--line);
+}
+.capacity-profile form > fieldset,
+.capacity-days fieldset {
+  border: 0;
+  padding: 0;
+  margin: 0;
+  min-inline-size: 0;
+}
+.capacity-days,
+.capacity-quick {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 12rem), 1fr));
+  gap: 0.75rem;
+}
+.capacity-quick {
+  margin-block: 0.75rem;
+}
+.capacity-days fieldset {
+  border: 1px solid var(--line);
+  border-radius: 0.5rem;
+  padding: 0.5rem;
+}
+.capacity-profile .capacity-toggle {
+  display: flex;
+  align-items: center;
+  flex-direction: row;
+  gap: 0.5rem;
+  min-block-size: 44px;
+}
+.capacity-days input[type="range"] {
+  inline-size: 100%;
+}
+.capacity-review {
+  inline-size: 100%;
+  overflow-wrap: anywhere;
+}
+.capacity-profile button {
+  min-block-size: 44px;
+  white-space: normal;
+}
+.capacity-calendar-settings {
+  margin-block: 1rem;
+  min-inline-size: 0;
+  border: 1px solid var(--line);
+  border-radius: 0.5rem;
+  padding: 0.75rem;
+}
+.capacity-week-grid {
+  display: grid;
+  grid-template-columns: repeat(7, minmax(0, 1fr));
+  gap: 0.5rem;
+  margin-block: 0.75rem;
+}
+.capacity-week-grid button {
+  display: grid;
+  align-content: start;
+  gap: 0.25rem;
+  min-block-size: 44px;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.capacity-week-grid button[aria-current="date"] {
+  outline: 2px solid currentColor;
+  outline-offset: -3px;
+}
+.capacity-week-grid meter {
+  inline-size: 100%;
+}
+.capacity-week {
+  container-type: inline-size;
+}
+.capacity-week .form-actions :is(a, button, label),
+.capacity-goal-rule .form-actions button {
+  min-block-size: 44px;
+}
+@container (max-width: 680px) {
+  .capacity-week-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .capacity-week-grid button {
+    grid-template-columns: 1fr auto;
+    align-items: center;
+  }
+}

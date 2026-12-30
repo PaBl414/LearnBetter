@@ -11,7 +11,7 @@ export type Preferences = {
   hide_time: boolean; hide_streak: boolean; study_sounds: boolean; volume: number; front_voice: string; back_voice: string;
   front_speed: number; back_speed: number; letter_shortcuts: boolean;
 };
-export type Feature = "documents" | "assistant" | "studio" | "rooms" | "offline" | "exercise_takeover" | "card_workshop" | "contrast_practice";
+export type Feature = "documents" | "assistant" | "studio" | "rooms" | "offline" | "exercise_takeover" | "card_workshop" | "contrast_practice" | "study_capacity";
 export type Capabilities = {
   version: 1;
   features: Partial<Record<Feature, { available: boolean; reason: string | null }>>;
@@ -160,6 +160,7 @@ export function useConnection() {
         add(topic);
         if(["study","progress","library","documents","preferences"].includes(topic)){
           add("study","today");add("study","mistakes");add("study","progress");add("study","goals");add("study","contrast");
+          add("study","capacity");add("study","week");
         }
         if(topic==="study"||topic==="progress"){
           add("library","catalog");add("library","recent");add("library","games");

@@ -36,6 +36,8 @@ jobs:
           Get-Content web/portal.js -Raw -Encoding utf8 | node --input-type=module --check
       - name: Test learning, accounts and documentation
         run: |
+          python -m tests.prepare_ocr_fixtures
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           python -m tests.fast_suite
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           python -m tests.check_doc_links
@@ -46,6 +48,9 @@ jobs:
       - name: Smoke test on every pull request
         if: github.event_name == 'pull_request'
         run: python -m tests.stage_62_browser chromium --smoke --visual-dir build/visual
+      - name: Test the shared study plan on pull requests
+        if: github.event_name == 'pull_request'
+        run: python -m tests.stage_62_browser chromium --area X
       - name: Test the HTTP browser journey in Chromium
         if: github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/tags/')
         run: python -m tests.stage_62_browser chromium --visual-dir build/visual
@@ -80,6 +85,8 @@ jobs:
         run: PYTHON=/usr/bin/python3 bash packaging/setup.sh
       - name: Test learning, accounts and documentation
         run: |
+          .venv-linux/bin/python -m pip --isolated install --only-binary=:all: pypdfium2==5.15.2 tesserocr==2.13.0
+          .venv-linux/bin/python -m tests.prepare_ocr_fixtures
           .venv-linux/bin/python -m tests.fast_suite
           .venv-linux/bin/python -m tests.check_doc_links
           npm --prefix web test

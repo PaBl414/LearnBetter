@@ -448,7 +448,7 @@ export function ExamSession({ settings, t, offline }: Props) {
         {!timed && usable && <button disabled={offline} onClick={() => void command("pause")}>{t("Wstrzymaj", "Pause")}</button>}
         <button className="primary" disabled={!usable || offline} onClick={() => void command("submit")}>{t("Oddaj test", "Submit test")}</button>
       </div>
-      <Modal modal={reviewModal} className="panel exam-no-print" aria-labelledby="review-submit-title" onClose={()=>setReviewSubmit(false)}>
+      <Modal modal={reviewModal} className="panel exam-no-print" aria-labelledby="review-submit-title" onCancel={()=>setReviewSubmit(false)}>
         <h2 id="review-submit-title">{t("Sprawdź przed oddaniem","Review before submitting")}</h2><p>{t("Pozostały czas","Time remaining")}: {timed?duration(remaining??0):t("Bez limitu","Unlimited")} · {draft.hasDraft?t("Oczekuje na zapis","Awaiting save"):t("Zapisano","Saved")}</p>
         {message&&<p role="alert">{message}</p>}
         {commands.uncertain&&<button disabled={offline||busy} onClick={()=>void command(commands.uncertain!.action,commands.uncertain!.values)}>{t("Sprawdź i ponów","Check and retry")}</button>}

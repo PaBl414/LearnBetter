@@ -43,6 +43,7 @@ export function useModal() {
 
 export function Modal({ modal, onClose, ...props }: ComponentPropsWithoutRef<"dialog"> & { modal: ReturnType<typeof useModal> }) {
   return <dialog {...props} ref={modal.ref} onClose={event => {
+    if (event.currentTarget.open) return;
     modal.restore();
     onClose?.(event);
   }} />;

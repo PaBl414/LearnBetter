@@ -284,6 +284,9 @@ def application(store, listener, library, *, session_name=SESSION, private=False
     if private:
         from server.contrast_routes import add_contrast
         add_contrast(app, library, device)
+    if features["study_capacity"]["available"]:
+        from server.capacity_routes import add_capacity
+        add_capacity(app, library, device)
     add_progress(app, progress, goals, device, private=private)
     add_games(app, library, device)
     if features["documents"]["available"]:

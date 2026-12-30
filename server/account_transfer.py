@@ -19,6 +19,7 @@ from server.maintenance import key
 MAGIC = b"LernBetterLibrary\x01"
 MAX_ARCHIVE = 64 * 1024**2
 CONTRAST_TABLES = frozenset({"contrast_pair", "contrast_note", "contrast_checkpoint"})
+CAPACITY_TABLES = frozenset({"study_capacity", "study_capacity_day", "study_capacity_goal", "study_capacity_reminder"})
 TABLES = (
     "material", "folder", "tag", "folder_material", "material_tag", "media", "material_media",
     "card", "card_media", "source", "source_fragment", "document_import", "card_source", "document_piece",
@@ -27,7 +28,8 @@ TABLES = (
     "flashcard_player", "flashcard_schedule", "flashcard_self", "flashcard_rating", "exam_run", "exam_issue",
     "progress_reset", "progress_activity", "progress_config", "study_goal", "notification", "study_reminder",
     "game_result", "preference", "study_setting", "study_snooze", "card_workshop",
-    "contrast_pair", "contrast_note", "contrast_checkpoint",
+    "contrast_pair", "contrast_note", "contrast_checkpoint", "study_capacity", "study_capacity_day",
+    "study_capacity_goal", "study_capacity_reminder",
 )
 
 
@@ -116,15 +118,16 @@ def read_library(data, password):
             additions = {"document_import", "studio_item"}
             schema = manifest.get("schema")
             missing = {
-                "0016_catalog_search": CONTRAST_TABLES | {"study_setting", "study_snooze", "card_workshop"},
-                "0017_study_coaching": CONTRAST_TABLES | {"card_workshop"},
-                "0018_card_workshop": CONTRAST_TABLES,
+                "0016_catalog_search": CAPACITY_TABLES | CONTRAST_TABLES | {"study_setting", "study_snooze", "card_workshop"},
+                "0017_study_coaching": CAPACITY_TABLES | CONTRAST_TABLES | {"card_workshop"},
+                "0018_card_workshop": CAPACITY_TABLES | CONTRAST_TABLES,
+                "0019_contrast": CAPACITY_TABLES,
                 CURRENT_REVISION: set(),
             }.get(schema)
             if missing is None:
                 raise ValueError
             expected = set(TABLES) - missing
-            if schema != CURRENT_REVISION and not table_set & additions:
+            if schema in ("0016_catalog_search", "0017_study_coaching", "0018_card_workshop") and not table_set & additions:
                 expected -= additions
             if table_set != expected:
                 raise ValueError
@@ -137,6 +140,8 @@ def read_library(data, password):
             for row in tables["card_workshop"]:
                 validate_archive_row(row)
             validate_contrast(tables)
+            from server.study_capacity import validate_archive_capacity
+            validate_archive_capacity(tables)
             blobs = {}
             for row in tables["media"]:
                 digest, size = row["digest"], row["byte_count"]
@@ -158,7 +163,8 @@ def read_library(data, password):
 
 def populate(library, db, tables, blobs, account, created=None):
     if any(db.execute(f'SELECT 1 FROM "{table}" LIMIT 1').fetchone()
-           for table in ("material", "folder", "tag", "session", "flashcard_schedule", "study_goal", "card_workshop")):
+           for table in ("material", "folder", "tag", "session", "flashcard_schedule", "study_goal", "card_workshop",
+                         "study_capacity")):
         raise Conflict("Biblioteka docelowa musi być pusta.")
     db.execute("PRAGMA defer_foreign_keys=ON")
     for table in ("preference", "progress_config", "flashcard_settings", "notification", "notification_read",

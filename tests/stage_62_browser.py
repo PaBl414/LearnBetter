@@ -399,6 +399,63 @@ def journey(origin, browser, visual_dir=None, smoke=False, workshop=False, area=
         visuals.capture("editor-active-row", ".editor-card:focus-within textarea")
     print("PASS registration and saved import", flush=True)
 
+    if area == "X":
+        from datetime import timedelta
+        from uuid import uuid4
+        from server.database import database
+        from server.goals import Goals
+        from server.progress import ProgressReport
+        from server.study_capacity import StudyCapacity
+
+        [account] = store.initialized_accounts()
+        library = store.library(account)
+        capacity = StudyCapacity(library)
+        goals = Goals(library)
+
+        def command(revision=0):
+            return {"operation_id": str(uuid4()), "installation_id": library.installation_id,
+                    "base_revision": revision}
+
+        with database(library.path) as db:
+            today = capacity.clock().astimezone(ProgressReport.timezone(db)).date()
+        for days, title in ((3, "Geografia"), (5, "Historia")):
+            goals.save(account, command(), None, {"title": title, "filters": {"set_id": deck},
+                "direction": "back", "deadline": (today + timedelta(days=days)).isoformat(),
+                "weekdays": list(range(7)), "days_off": [], "minutes": 10, "reminder": False})
+        page("/progress?tab=plan")
+        click("Połącz plany")
+        fill(".capacity-calendar-settings input[type=date]", (today + timedelta(days=1)).isoformat())
+        click("Dodaj ten zakres do podglądu")
+        click("Sprawdź podgląd", ".capacity-profile")
+        text_present("Wpływ na plan")
+        assert capacity.profile()["revision"] == 0
+        click("Potwierdź i zapisz", ".capacity-profile")
+        text_present("Mój tydzień")
+        assert capacity.calendar()["exceptions"][0]["minutes"] == 0
+
+        click("Ustawienia budżetu")
+        click("Sprawdź podgląd", ".capacity-profile")
+        text_present("Sprawdź budżet przed zapisem")
+        settings = capacity.profile()
+        updated = [20] * 7
+        preview = capacity.preview(settings["revision"], True, updated)
+        capacity.save(account, command(settings["revision"]), True, updated, preview["token"])
+        click("Potwierdź i zapisz", ".capacity-profile")
+        text_present("Budżet nauki się zmienił.")
+        click("Sprawdź podgląd", ".capacity-profile")
+        click("Anuluj", ".capacity-profile")
+        if protocol:
+            for width in (320, 768, 1366):
+                protocol[0]("Emulation.setDeviceMetricsOverride", width=width, height=800, deviceScaleFactor=1, mobile=False)
+                wait(f"innerWidth==={width} && document.documentElement.scrollWidth<={width}")
+        click("Rozpocznij blok", ".capacity-week")
+        wait("location.pathname.startsWith('/learn/')")
+        with database(library.path) as db:
+            row = db.execute("SELECT snapshot_json FROM session WHERE status='active'").fetchone()
+            assert json.loads(row[0])["lesson"]["scope"]["kind"] == "capacity"
+        print("PASS capacity: overlapping goals, date exception, preview conflict, and confirmed lesson", flush=True)
+        return
+
     if area == "W":
         from datetime import timedelta
         from server.database import database
@@ -838,7 +895,7 @@ if __name__ == "__main__":
     parser.add_argument("engine", choices=("chromium", "firefox"))
     parser.add_argument("--smoke",action="store_true")
     parser.add_argument("--workshop",action="store_true")
-    parser.add_argument("--area", choices=("V","W"))
+    parser.add_argument("--area", choices=("V","W","X"))
     parser.add_argument("--executable", type=Path)
     parser.add_argument("--browser-arg", action="append", default=[])
     parser.add_argument("--visual-dir", type=Path, help="Chromium screenshot output from the temporary test account")

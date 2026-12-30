@@ -319,7 +319,7 @@ def journey(origin, browser, visual_dir=None, smoke=False, workshop=False, area=
         wait(f"location.pathname === {json.dumps(path.split('?')[0])}")
 
     def text_present(value):
-        wait(f"document.body.innerText.includes({json.dumps(value)})")
+        wait(f"document.body?.innerText.includes({json.dumps(value)})")
 
     def answer():
         return wait(r"""(() => {

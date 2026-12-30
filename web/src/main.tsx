@@ -31,6 +31,8 @@ const LearningSetup = lazy(() => import("./learning").then(module => ({ default:
 const FlashcardSession = lazy(() => import("./flashcards").then(module => ({ default: module.FlashcardSession })));
 const FlashcardSetup = lazy(() => import("./flashcards").then(module => ({ default: module.FlashcardSetup })));
 const ProgressPage = lazy(() => import("./progress").then(module => ({ default: module.ProgressPage })));
+const RecallSetup = lazy(() => import("./imageRecall/RecallSetup"));
+const RecallPlayer = lazy(() => import("./imageRecall/RecallPlayer"));
 const ContrastPage = lazy(() => import("./contrast/ContrastPage"));
 const GameSession = lazy(() => import("./games").then(module => ({ default: module.GameSession })));
 const GamesSetup = lazy(() => import("./games").then(module => ({ default: module.GamesSetup })));
@@ -176,7 +178,8 @@ function App() {
   const canCreate = settings.data?.role === "edit";
   const heading = (children: ReactNode) => <h1 id="page-title" tabIndex={-1}>{children}</h1>;
 
-  const feature: Feature | undefined = location.pathname.startsWith("/progress/contrast") ? "contrast_practice" :
+  const feature: Feature | undefined = location.pathname.startsWith("/image-recall") ? "image_recall" :
+    location.pathname.startsWith("/progress/contrast") ? "contrast_practice" :
     optionalPages["/" + location.pathname.split("/")[1]];
 
   return <>
@@ -218,6 +221,9 @@ function App() {
           <Route path="/flashcards/:id" element={<FlashcardSession key={location.pathname} settings={settings.data} t={t} offline={offline} focused={focused} setFocused={setFocus} />} />
           <Route path="/settings" element={<SettingsPage settings={settings.data} t={t} offline={offline} />} />
           <Route path="/progress" element={<ProgressPage settings={settings.data} t={t} offline={offline} />} />
+          <Route path="/image-recall" element={<RecallSetup key={location.search} settings={settings.data} t={t} offline={offline} />} />
+          <Route path="/image-recall/:id" element={<RecallPlayer key={location.pathname} id={location.pathname.split("/")[2]}
+            settings={settings.data} t={t} offline={offline} />} />
           <Route path="/progress/contrast" element={<ContrastPage settings={settings.data} t={t} offline={offline} />} />
           <Route path="/games" element={<GamesSetup key={location.search} settings={settings.data} t={t} offline={offline} />} />
           <Route path="/games/:id" element={<GameSession key={location.pathname} settings={settings.data} t={t} offline={offline} />} />

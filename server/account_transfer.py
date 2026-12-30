@@ -20,6 +20,7 @@ MAGIC = b"LernBetterLibrary\x01"
 MAX_ARCHIVE = 64 * 1024**2
 CONTRAST_TABLES = frozenset({"contrast_pair", "contrast_note", "contrast_checkpoint"})
 CAPACITY_TABLES = frozenset({"study_capacity", "study_capacity_day", "study_capacity_goal", "study_capacity_reminder"})
+IMAGE_TABLES = frozenset({"image_region_generation", "image_recall_state", "image_recall_session"})
 TABLES = (
     "material", "folder", "tag", "folder_material", "material_tag", "media", "material_media",
     "card", "card_media", "source", "source_fragment", "document_import", "card_source", "document_piece",
@@ -29,13 +30,13 @@ TABLES = (
     "progress_reset", "progress_activity", "progress_config", "study_goal", "notification", "study_reminder",
     "game_result", "preference", "study_setting", "study_snooze", "card_workshop",
     "contrast_pair", "contrast_note", "contrast_checkpoint", "study_capacity", "study_capacity_day",
-    "study_capacity_goal", "study_capacity_reminder",
+    "study_capacity_goal", "study_capacity_reminder", "image_region_generation", "image_recall_state", "image_recall_session",
 )
 
 
 def portable_row(table, row):
     row = dict(row)
-    if table == "session":
+    if table in {"session", "image_recall_session"}:
         row["leading_device"] = None
     elif table == "document_import":
         row["worker"] = None
@@ -118,10 +119,11 @@ def read_library(data, password):
             additions = {"document_import", "studio_item"}
             schema = manifest.get("schema")
             missing = {
-                "0016_catalog_search": CAPACITY_TABLES | CONTRAST_TABLES | {"study_setting", "study_snooze", "card_workshop"},
-                "0017_study_coaching": CAPACITY_TABLES | CONTRAST_TABLES | {"card_workshop"},
-                "0018_card_workshop": CAPACITY_TABLES | CONTRAST_TABLES,
-                "0019_contrast": CAPACITY_TABLES,
+                "0016_catalog_search": IMAGE_TABLES | CAPACITY_TABLES | CONTRAST_TABLES | {"study_setting", "study_snooze", "card_workshop"},
+                "0017_study_coaching": IMAGE_TABLES | CAPACITY_TABLES | CONTRAST_TABLES | {"card_workshop"},
+                "0018_card_workshop": IMAGE_TABLES | CAPACITY_TABLES | CONTRAST_TABLES,
+                "0019_contrast": IMAGE_TABLES | CAPACITY_TABLES,
+                "0020_study_capacity": IMAGE_TABLES,
                 CURRENT_REVISION: set(),
             }.get(schema)
             if missing is None:
@@ -142,6 +144,8 @@ def read_library(data, password):
             validate_contrast(tables)
             from server.study_capacity import validate_archive_capacity
             validate_archive_capacity(tables)
+            from server.image_recall import validate_archive
+            validate_archive(tables)
             blobs = {}
             for row in tables["media"]:
                 digest, size = row["digest"], row["byte_count"]

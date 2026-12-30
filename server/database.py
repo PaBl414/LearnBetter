@@ -15,7 +15,7 @@ from server.diagnostics import cipher_driver
 from server.change_feed import commit_actions
 
 
-CURRENT_REVISION = "0020_study_capacity"
+CURRENT_REVISION = "0021_image_recall"
 PRIVATE_DATABASES = {}
 
 
@@ -37,7 +37,7 @@ SUPPORTED_BACKUPS = frozenset({"0001_core", "0002_interface", "0003_catalog", "0
                                "0005_assessment", "0006_flashcards", "0007_exams", "0008_progress", "0009_games",
                                "0010_documents", "0011_document_media", "0012_studio", "0013_rooms", "0014_offline",
                                "0015_group_members", "0016_catalog_search", "0017_study_coaching", "0018_card_workshop",
-                               "0019_contrast", CURRENT_REVISION})
+                               "0019_contrast", "0020_study_capacity", CURRENT_REVISION})
 
 
 def now():

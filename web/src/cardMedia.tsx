@@ -2,6 +2,7 @@ import { lazy, Suspense, useEffect, useLayoutEffect, useRef, useState, type Poin
 import { ChunkBoundary } from "./chunkBoundary";
 import { sessionFetch, api, sessionInvalidated, type Settings } from "./api";
 import type { Translate } from "./i18n";
+import RegionCanvas from "./imageRecall/RegionCanvas";
 import type { AuthorRules } from "./assessmentEditor";
 
 export type Side = "front" | "back";
@@ -84,39 +85,16 @@ export function fileBase64(file: Blob) {
   });
 }
 
-function regionFigure(region: Region, hidden: boolean, active: boolean) {
-  const color = active ? "#f97316" : "#2563eb";
-  const fill = hidden && region.mask ? "#152038" : "#2563eb38";
-  const values = region.points.map(([x, y]) => [x * 1000, y * 1000]);
-  const stroke = { stroke: color, strokeWidth: 4, vectorEffect: "non-scaling-stroke" as const, fill };
-  if (region.shape === "point") return <circle cx={values[0][0]} cy={values[0][1]} r={hidden && region.mask ? 36 : 17} {...stroke} />;
-  if (region.shape === "rect") return <rect x={Math.min(values[0][0], values[1][0])} y={Math.min(values[0][1], values[1][1])}
-    width={Math.abs(values[0][0] - values[1][0])} height={Math.abs(values[0][1] - values[1][1])} {...stroke} />;
-  return <polygon points={values.map(point => point.join(",")).join(" ")} {...stroke} />;
-}
-
 export function Picture({ media, t, practice = false, picked, select, points, addPoint, cropPreview = true, source = mediaUrl }:
   { media: Media; t: Translate; practice?: boolean; picked?: string; select?: (id: string) => void; points?: Point[];
     addPoint?: (point: Point) => void; cropPreview?: boolean; source?: (digest: string) => string }) {
   const [zoom, setZoom] = useState(100);
   if (!media.image) return null;
-  const crop = (cropPreview ? media.crop : null) ?? [0, 0, 1, 1];
   return <figure className="card-picture">
     <div className="image-pan">
-      <svg role="img" aria-label={practice ? t("Diagram ćwiczenia", "Exercise diagram") : media.alt || t("Obraz karty", "Card image")}
-        width={zoom + "%"} viewBox={[crop[0], crop[1], crop[2] - crop[0], crop[3] - crop[1]].map(value => value * 1000).join(" ")}
-        preserveAspectRatio="none"
-        onClick={addPoint ? event => {
-          const box = event.currentTarget.getBoundingClientRect();
-          addPoint([Math.max(0, Math.min(1, (event.clientX - box.left) / box.width)),
-            Math.max(0, Math.min(1, (event.clientY - box.top) / box.height))]);
-        } : undefined}>
-        <image href={source(media.image)} width="1000" height="1000" preserveAspectRatio="none" />
-        {media.regions?.map(region => <g key={region.id} onClick={select && !addPoint ? () => select(region.id) : undefined}>
-          {regionFigure(region, practice, picked === region.id)}
-        </g>)}
-        {points?.map(([x, y], i) => <circle key={i} cx={1000 * x} cy={1000 * y} r="10" fill="#f97316" />)}
-      </svg>
+      <RegionCanvas src={source(media.image)} crop={cropPreview ? media.crop ?? undefined : undefined}
+        regions={media.regions} zoom={zoom} masked={practice} picked={picked} choose={select} points={points} point={addPoint}
+        label={practice ? t("Diagram ćwiczenia", "Exercise diagram") : media.alt || t("Obraz karty", "Card image")} t={t} />
     </div>
     <label>{t("Powiększenie", "Zoom")} <select value={zoom} onChange={event => setZoom(Number(event.target.value))}>
       <option value="100">100%</option><option value="150">150%</option><option value="200">200%</option><option value="300">300%</option>

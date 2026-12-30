@@ -168,6 +168,8 @@ def application(store, listener, library, *, session_name=SESSION, private=False
     @app.get("/exam")
     @app.get("/exam/{material_id}")
     @app.get("/progress")
+    @app.get("/image-recall")
+    @app.get("/image-recall/{session_id}")
     @app.get("/progress/contrast")
     @app.get("/games")
     @app.get("/games/{material_id}")
@@ -284,6 +286,8 @@ def application(store, listener, library, *, session_name=SESSION, private=False
     if private:
         from server.contrast_routes import add_contrast
         add_contrast(app, library, device)
+        from server.image_recall_routes import add_image_recall
+        add_image_recall(app, library, device)
     if features["study_capacity"]["available"]:
         from server.capacity_routes import add_capacity
         add_capacity(app, library, device)

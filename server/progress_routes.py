@@ -72,7 +72,7 @@ class Stars(Command):
 
 
 class Reset(Model):
-    kind: Literal["round", "path", "fsrs", "history"]
+    kind: Literal["round", "path", "fsrs", "history", "image_recall"]
     filters: Scope = Field(default_factory=Scope)
     session: UUID | None = None
 
@@ -233,8 +233,9 @@ def add_progress(app, report, goals, device, *, private=False):
 
     @app.post("/api/v1/progress/activity", status_code=204)
     def ping(request: Request, body: Heartbeat):
-        actor = device(request)["account_id"]
-        report.ping(actor, str(body.stream), str(body.session))
+        grant = device(request)
+        report.ping(grant["account_id"], str(body.stream), str(body.session),
+                    grant["session_id"] if private else None)
         return Response(status_code=204)
 
     @app.post("/api/v1/progress/stars")

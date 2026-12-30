@@ -130,7 +130,7 @@ class CapacityProfileTests(TestCase):
         with database(self.library.path, write=True) as db:
             install(db)
         password = "test library transfer"
-        previous_tables = tuple(table for table in account_transfer.TABLES if table not in account_transfer.CAPACITY_TABLES)
+        previous_tables = tuple(table for table in account_transfer.TABLES if table not in (account_transfer.CAPACITY_TABLES | account_transfer.IMAGE_TABLES))
         with patch.multiple(account_transfer, CURRENT_REVISION="0019_contrast", TABLES=previous_tables):
             old_archive = account_transfer.export_library(self.library, password)
 

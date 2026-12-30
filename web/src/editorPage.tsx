@@ -139,9 +139,10 @@ function Workspace({ id, initial, settings, t, offline }: { id: string; initial:
   const studyReturn = typeof state?.studyReturn === "string" && /^\/(learn|flashcards)\/[a-f0-9-]{36}$/.test(state.studyReturn)
     ? state.studyReturn : undefined;
   const setReturn=setReturnLocation(state?.setReturn,settings.session_context??settings.installation_id);
-  const target = /^#card-([a-f0-9-]{36})(?:-(front|back))?$/.exec(hash);
+  const target = /^#card-([a-f0-9-]{36})(?:-(front|back))?(?:-region-([a-f0-9-]{36}))?$/.exec(hash);
   const targetId = target?.[1];
   const targetSide = target?.[2] ?? "front";
+  const targetRegion = target?.[3];
   const [page, setPage] = useState(() => Math.max(0, Math.floor(draft.rows.findIndex(card => card.id === targetId) / PAGE)));
   const [compact, setCompact] = useState(false);
   const lastField = useRef<string>(undefined);
@@ -359,12 +360,13 @@ function Workspace({ id, initial, settings, t, offline }: { id: string; initial:
     if (index < 0) return;
     setPage(Math.floor(index / PAGE));
     const frame = requestAnimationFrame(() => {
-      const field = document.getElementById(targetId + "-" + targetSide);
+      const field = (targetRegion && document.getElementById("recall-definition-" + targetRegion)) ||
+        document.getElementById(targetId + "-" + targetSide);
       field?.focus({ preventScroll: true });
       field?.scrollIntoView({ block: "center" });
     });
     return () => cancelAnimationFrame(frame);
-  }, [targetId, targetSide]);
+  }, [targetId, targetSide, targetRegion]);
 
   const count = draft.rows.length;
   const pageCount = Math.max(1, Math.ceil(count / PAGE));
@@ -580,8 +582,8 @@ function Workspace({ id, initial, settings, t, offline }: { id: string; initial:
             <textarea value={(card.options?.[key] ?? []).join("\n")} onChange={event =>
               editCard({ ...card, options: { ...card.options, [key]: event.target.value.split("\n").slice(0, key === "aliases" ? 40 : 20).map(value => value.slice(0, 512)) } })} /></label>)}
         </div></details>
-        {(["front", "back"] as const).map(side => <details key={side}><summary>{side === "front" ? t("Multimedia pojęcia", "Term media") : t("Multimedia definicji", "Definition media")}</summary>
-          <MediaEditor id={id} value={card.options?.media?.[side] ?? {}} t={t} change={value => {
+        {(["front", "back"] as const).map(side => <details key={side} open={targetRegion && targetId === card.id && targetSide === side ? true : undefined}><summary>{side === "front" ? t("Multimedia pojęcia", "Term media") : t("Multimedia definicji", "Definition media")}</summary>
+          <MediaEditor id={id} initialRegion={targetId === card.id && side === targetSide ? targetRegion : undefined} value={card.options?.media?.[side] ?? {}} t={t} change={value => {
             const latest = current.current.rows.find(row => row.id === card.id);
             if (latest) editCard({ ...latest, options: { ...latest.options, media: { ...latest.options?.media, [side]: value } } });
           }} /></details>)}

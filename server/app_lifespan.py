@@ -28,6 +28,7 @@ def library_lifespan(exams, goals, documents, studio, rooms, feed, *, private):
 
     async def contrast_expiration():
         from server.contrast import expire_checks, retire_suggestions
+        from server.image_recall import ImageRecall
         loop = asyncio.get_running_loop()
         next_retirement = 0
         while True:
@@ -35,9 +36,10 @@ def library_lifespan(exams, goals, documents, studio, rooms, feed, *, private):
                 await asyncio.to_thread(expire_checks, exams.library)
                 if loop.time() >= next_retirement:
                     await asyncio.to_thread(retire_suggestions, exams.library)
+                    await asyncio.to_thread(ImageRecall(exams.library).clean)
                     next_retirement = loop.time() + 3600
             except sqlite3.OperationalError:
-                logger.exception("Could not expire contrast checks")
+                logger.exception("Could not expire private study sessions")
             await asyncio.sleep(60)
 
     async def read_documents():

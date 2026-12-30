@@ -1,9 +1,10 @@
-import { randomUUID } from "./uuid";
+import { useConfirm } from "./accessibility";
+import RegionEditor from "./imageRecall/RegionEditor";
 import { useEffect, useRef, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { api, errorMessage } from "./api";
 import type { Translate } from "./i18n";
-import { AudioClip, Drawing, Picture, mediaUrl, uploadMedia, type Media, type Point, type Region } from "./cardMedia";
+import { AudioClip, Drawing, Picture, mediaUrl, uploadMedia, type Media, type Point } from "./cardMedia";
 
 function usePreviewUrl(blob: Blob | undefined) {
   const [url, setUrl] = useState<string>();
@@ -105,7 +106,7 @@ function ImageUpload({ t, busy, send }: { t: Translate; busy: boolean; send: (im
   </div>;
 }
 
-export function MediaEditor({ id, value, change, t }: { id: string; value: Media; change: (value: Media) => void; t: Translate }) {
+export function MediaEditor({ id, value, change, t, initialRegion }: { id: string; initialRegion?: string; value: Media; change: (value: Media) => void; t: Translate }) {
   const latest = useRef(value);
   latest.current = value;
   const [notice, setNotice] = useState("");
@@ -116,7 +117,7 @@ export function MediaEditor({ id, value, change, t }: { id: string; value: Media
   const [gallery, setGallery] = useState<"image" | "audio" | null>(null);
   const search = useQuery({ queryKey: ["gallery", gallery], enabled: Boolean(gallery),
     queryFn: () => api<string[]>("media/gallery/" + gallery) });
-  const [shape, setShape] = useState<Region["shape"]>("point");
+  const confirm = useConfirm();
   const [drawing, setDrawing] = useState(false);
   const [points, setPoints] = useState<Point[]>([]);
   useEffect(() => () => {
@@ -124,13 +125,25 @@ export function MediaEditor({ id, value, change, t }: { id: string; value: Media
     stream.current?.getTracks().forEach(track => track.stop());
   }, []);
 
-  function assign(kind: "image" | "audio", digest: string) {
-    change(kind === "image" ? { ...latest.current, image: digest, crop: null, regions: [] } : { ...latest.current, audio: { digest, start: 0, end: null } });
+  async function confirmImage() {
+    const count = latest.current.regions?.length ?? 0;
+    return !count || await confirm.ask({ title: t("Usunąć oznaczenia obrazu?", "Remove image regions?"),
+      consequence: count + " · " + t("Zmiana usuwa regiony tej ilustracji.", "This change removes the regions on this image."),
+      accept: t("Usuń oznaczenia", "Remove regions"), cancel: t("Anuluj", "Cancel") });
+  }
+  async function assign(kind: "image" | "audio", digest: string) {
+    if (kind === "image" && digest === latest.current.image) return true;
+    if (kind === "image" && !await confirmImage()) return false;
+    change(kind === "image" ? { ...latest.current, image: digest, crop: null, regions: [] } :
+      { ...latest.current, audio: { digest, start: 0, end: null } });
+    setDrawing(false);
+    setPoints([]);
+    return true;
   }
   async function send(file: Blob, kind: "image" | "audio") {
     if (file.size > 12 * 1024 * 1024) { setNotice(t("Limit załącznika to 12 MiB.", "Attachment limit is 12 MiB.")); return false; }
     setBusy(true); setNotice("");
-    try { assign(kind, (await uploadMedia(id, file, kind)).digest); return true; }
+    try { return await assign(kind, (await uploadMedia(id, file, kind)).digest); }
     catch (error) { setNotice(errorMessage(error, t, true) ?? t("Nie można dodać pliku.", "Could not attach the file.")); return false; }
     finally { setBusy(false); }
   }
@@ -156,18 +169,8 @@ export function MediaEditor({ id, value, change, t }: { id: string; value: Media
       setRecording(true);
     } catch { setNotice(t("Nie udało się uruchomić mikrofonu.", "Could not start the microphone.")); }
   }
-  function updateRegion(id: string, patch: Partial<Region>) {
-    change({ ...value, regions: value.regions?.map(region => region.id === id ? { ...region, ...patch } : region) });
-  }
-  function addRegion() {
-    const required = shape === "point" ? 1 : shape === "rect" ? 2 : 3;
-    if (points.length < required) return;
-    if (shape === "rect" && (points[0][0] === points[1][0] || points[0][1] === points[1][1])) return;
-    change({ ...value, regions: [...(value.regions ?? []), { id: randomUUID(), shape, points, label: "", definition: "", mask: true }] });
-    setDrawing(false); setPoints([]);
-  }
-
   return <div className="media-editor">
+    {confirm.dialog}
     <div className="form-actions">
       <ImageUpload t={t} busy={busy} send={file => send(file, "image")} />
       <label>{t("Nagranie", "Recording")} <input disabled={busy} type="file" accept="audio/wav,audio/mpeg,audio/ogg,audio/webm,audio/mp4"
@@ -186,7 +189,7 @@ export function MediaEditor({ id, value, change, t }: { id: string; value: Media
             setBusy(true);
             try {
               await api("editor/" + id + "/reuse", { kind: gallery, digest });
-              assign(gallery, digest); setGallery(null);
+              if (await assign(gallery, digest)) setGallery(null);
             } catch (error) { setNotice(errorMessage(error, t, true) ?? t("Nie można użyć załącznika.", "Could not reuse the attachment.")); }
             finally { setBusy(false); }
           }}>{t("Użyj", "Use")} {number + 1}</button>
@@ -196,35 +199,25 @@ export function MediaEditor({ id, value, change, t }: { id: string; value: Media
     {value.image && <>
       <label>{t("Opis alternatywny", "Alternative text")} <input maxLength={512} value={value.alt ?? ""} onChange={event => change({ ...value, alt: event.target.value })} /></label>
       <Picture media={value} t={t} cropPreview={!drawing} points={points}
-        addPoint={drawing ? point => setPoints(current => (shape === "polygon" ? [...current, point].slice(0, 64) :
-          [...current, point].slice(shape === "point" ? -1 : -2))) : undefined} />
-      <button type="button" onClick={() => change({ ...value, image: null, regions: [], crop: null })}>{t("Usuń obraz", "Remove image")}</button>
+        addPoint={drawing ? point => setPoints(current => [...current, point].slice(-2)) : undefined} />
+      <button type="button" onClick={async () => {
+        if (await confirmImage()) {
+          change({ ...latest.current, image: null, regions: [], crop: null });
+          setDrawing(false); setPoints([]);
+        }
+      }}>{t("Usuń obraz", "Remove image")}</button>
       <button type="button" onClick={() => {
         if (value.crop) { change({ ...value, crop: null }); return; }
-        setDrawing(true); setShape("rect"); setPoints([]);
+        setDrawing(!drawing); setPoints([]);
       }}>{value.crop ? t("Usuń kadr", "Reset crop") : t("Zaznacz kadr", "Select crop")}</button>
-      {drawing && shape === "rect" && points.length === 2 && <button type="button" onClick={() => {
+      {drawing && points.length === 2 && <button type="button" onClick={() => {
         const [a, b] = points;
         if (a[0] === b[0] || a[1] === b[1]) return;
         change({ ...value, crop: [Math.min(a[0], b[0]), Math.min(a[1], b[1]), Math.max(a[0], b[0]), Math.max(a[1], b[1])] });
         setDrawing(false); setPoints([]);
       }}>{t("Zapisz kadr", "Save crop")}</button>}
-      <details className="panel"><summary>{t("Obszary diagramu", "Diagram regions")}</summary>
-        <div className="form-actions">
-          <label>{t("Kształt", "Shape")} <select value={shape} onChange={event => { setShape(event.target.value as Region["shape"]); setPoints([]); }}>
-            <option value="point">{t("Punkt", "Point")}</option><option value="rect">{t("Prostokąt", "Rectangle")}</option>
-            <option value="polygon">{t("Wielokąt", "Polygon")}</option>
-          </select></label>
-          <button type="button" onClick={() => { setDrawing(!drawing); setPoints([]); }}>{drawing ? t("Anuluj zaznaczanie", "Cancel selection") : t("Zaznacz obszar na obrazie", "Select region on image")}</button>
-          <button type="button" disabled={!points.length} onClick={addRegion}>{t("Dodaj obszar", "Add region")}</button>
-        </div>
-        {value.regions?.map((region, index) => <fieldset key={region.id} className="form-actions">
-          <legend>{t("Obszar ", "Region ") + (index + 1)}</legend>
-          <label>{t("Pojęcie", "Term")} <input value={region.label} maxLength={512} onChange={event => updateRegion(region.id, { label: event.target.value })} /></label>
-          <label>{t("Definicja", "Definition")} <input value={region.definition} maxLength={512} onChange={event => updateRegion(region.id, { definition: event.target.value })} /></label>
-          <label><input type="checkbox" checked={region.mask} onChange={event => updateRegion(region.id, { mask: event.target.checked })} /> {t("Maskuj w ćwiczeniu", "Mask during practice")}</label>
-          <button type="button" onClick={() => change({ ...value, regions: value.regions?.filter(item => item.id !== region.id) })}>{t("Usuń obszar", "Remove region")}</button>
-        </fieldset>)}
+      <details className="panel" open={initialRegion ? true : undefined}><summary>{t("Oznacz elementy", "Mark regions")}</summary>
+        <RegionEditor key={value.image} media={value} change={change} t={t} initialRegion={initialRegion} />
       </details>
     </>}
     {value.audio && <div className="form-actions">

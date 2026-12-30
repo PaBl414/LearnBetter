@@ -2,6 +2,7 @@ import { useLayoutEffect, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 import { useCardSwipe } from "../accessibility";
 import { CardAudio, DiagramPractice, Picture, Rich, CardFace, SwipeHint, type CardMotion, type Side } from "../cardMedia";
+import RecallLink from "../imageRecall/RecallLink";
 import { visibleSide } from "../flashcardDirection";
 import { hasFeature, type Settings } from "../api";
 import type { Translate } from "../i18n";
@@ -47,6 +48,8 @@ export function CardInspector({ set, card, row, previous, next, matched, answer,
     {mediaEnabled&&<div className="set-card-media" key={card.id+side} ref={mediaSlot}>
       {media?.image&&<Picture media={media} t={t}/>}
       <CardAudio card={card} side={side} t={t} settings={settings} defaultLanguage={set.default_language}/>
+      {media?.image && !!media.regions?.length && hasFeature(settings.capabilities, "image_recall") &&
+        <RecallLink card={card.id} side={side} t={t} />}
       {!practice&&media?.regions?.length?<DiagramPractice media={media} t={t}/>:null}
     </div>}
     {!practice&&card.options?.hint&&!flipped&&<details><summary>{t("Podpowiedź","Hint")}</summary><Rich text={card.options.hint}/></details>}

@@ -1,8 +1,14 @@
-import { useEffect, useState } from "react";
+import { lazy, Suspense, useEffect, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link,useNavigate } from "react-router-dom";
-import { api, envelope, refreshInterval, useConnectionHealth, type Settings } from "./api";
+import { api, envelope, hasFeature, refreshInterval, useConnectionHealth, type Settings } from "./api";
 import type { Translate } from "./i18n";
+import { Status } from "./pageStatus";
+import { useCapacity, type Profile } from "./capacity/api";
+import CapacityGoalRule from "./capacity/CapacityGoalRule";
+
+const CapacityProfile = lazy(() => import("./capacity/CapacityProfile"));
+const CapacityWeek = lazy(() => import("./capacity/CapacityWeek"));
 
 export type Direction = "front" | "back" | "both";
 export type SetItem = { id: string; title: string; kind: string; card_count: number };
@@ -111,16 +117,25 @@ function ReminderForm({ settings, busy, save, t }: { settings: Reminders; busy: 
   </form>;
 }
 
-function GoalCard({ item, today, t, disabled, edit, remove, replan, settings }: { item: Saved; today: string; t: Translate;
-  disabled: boolean; edit: () => void; remove: () => void; replan: (deadline: string) => void;settings:Settings }) {
+function GoalCard({ item, today, t, disabled, edit, remove, replan, settings, capacity }: { item: Saved; today: string; t: Translate;
+  disabled: boolean; edit: () => void; remove: () => void; replan: (deadline: string) => void; settings: Settings; capacity?: Profile }) {
   const plan = item.plan;
   const [showReady,setShowReady]=useState(false);const [message,setMessage]=useState("");const [practicing,setPracticing]=useState(false);const navigate=useNavigate();
   const ready=useQuery({queryKey:["study","readiness",item.id,item.revision],enabled:showReady,queryFn:()=>api<{missing:number;errors:number;written:number;other:number;missing_front:number;missing_back:number;last_at:string|null}>("progress/goals/"+item.id+"/readiness")});
   async function practice(direction:"front"|"back"){setPracticing(true);setMessage("");try{const result=await api<{origin:string}>("progress/goals/"+item.id+"/missing",{...envelope(settings),direction});navigate("/flashcards?"+new URLSearchParams({origin:result.origin,answer:direction,mistakes:"1"}));}catch{setMessage(t("Nie można przygotować zakresu.","Could not prepare scope."));}finally{setPracticing(false);}}
   const current = plan.days.find(day => day.day === today);
+  const shared = capacity?.projection;
+  const goal = shared?.goals[item.id];
+  const blocks = shared?.days[0]?.blocks.filter(block => block.goal_ids.includes(item.id)) ?? [];
   return <article className="panel goal-card">
     <h3>{item.title}</h3>
     <p>{t("Do", "Due")} {item.deadline} · {t("Pozostało", "Remaining")} {plan.remaining} · {t("Budżet", "Budget")} {item.minutes} min/{t("dzień", "day")}</p>
+    {capacity && <CapacityGoalRule id={item.id} profile={capacity} settings={settings} disabled={disabled} t={t} />}
+    {shared ? <>
+      {goal && <p>{t("Dzisiejsze bloki dla celu", "Today's blocks for this goal")} · {blocks.length}
+        {" · " + t("Współdzielone pytania", "Shared questions")} · {blocks.reduce((value, block) => value + block.shared_count, 0)}</p>}
+      {!!goal?.unplaced && <p>{t("Pozycje poza planem", "Items left out")} · {goal.unplaced}</p>}
+    </> : <>
     {current ? <p><strong>{current.review ? t("Dziś powtórka błędów", "Review mistakes today") :
       t("Dziś do nauki", "Study today") + " · " + current.cards + " · " + current.minutes + " min"}</strong></p> :
       <p>{plan.available_days ? t("Dziś dzień wolny", "Rest day today") : t("Brak dni nauki do terminu", "No study days before the deadline")}</p>}
@@ -138,6 +153,7 @@ function GoalCard({ item, today, t, disabled, edit, remove, replan, settings }: 
         t("Powtórka błędów", "Review mistakes") : day.cards + " · " + day.minutes + " min"}</li>)}</ul>
       {plan.review_day && !plan.days.some(day => day.review) && <p>{t("Powtórka błędów", "Review mistakes")} · {plan.review_day}</p>}
     </details>}
+    </>}
     <details onToggle={event=>setShowReady(event.currentTarget.open)}><summary>{t("Gotowość do sprawdzianu","Test readiness")}</summary>
     {ready.isError&&<p role="alert">{t("Nie można odczytać gotowości","Could not load readiness")}</p>}
     {ready.data&&<><ul><li>{t("Jeszcze nie sprawdzono","Not checked yet")}: {ready.data.missing}</li><li>{t("Otwarte błędy","Open mistakes")}: {ready.data.errors}</li><li>{t("Poprawne odtworzenie pisemne","Correct written recall")}: {ready.data.written}</li><li>{t("Pozostałe próby","Other attempts")}: {ready.data.other}</li></ul><p>{t("Liczby dotyczą kierunków, nie przewidywanej oceny.","Counts refer to directions, not a predicted grade.")} {ready.data.last_at&&new Date(ready.data.last_at).toLocaleString()}</p>
@@ -210,8 +226,10 @@ export function StudyGoals({ settings, t, offline, sets, params }: {
   const key = ["study", "goals"];
   const store = useQueryClient();
   const connected=useConnectionHealth();
+  const capacityAvailable = hasFeature(settings.capabilities, "study_capacity");
+  const capacity = useCapacity(capacityAvailable);
   const listing = useQuery({ queryKey: key, queryFn: () => api<Listing>("progress/goals"), refetchInterval:query=>refreshInterval(connected,query.state.data,30000),refetchOnWindowFocus:"always" });
-  const week = useQuery({queryKey:["study","week"],queryFn:()=>api<{day:string;minutes:number;reviews:number;overdue:number}[]>("progress/week"),refetchInterval:refreshInterval(connected,listing.data,30000),refetchOnWindowFocus:"always"});
+  const week = useQuery({queryKey:["study","week"],enabled: !capacity.data?.projection,queryFn:()=>api<{day:string;minutes:number;reviews:number;overdue:number}[]>("progress/week"),refetchInterval:refreshInterval(connected,listing.data,30000),refetchOnWindowFocus:"always"});
   const [editing, setEditing] = useState<Saved | "new" | null>(params.has("deadline") ? "new" : null);
   const [working, setWorking] = useState(false);
   const [message, setMessage] = useState("");
@@ -222,18 +240,24 @@ export function StudyGoals({ settings, t, offline, sets, params }: {
       await api("progress/" + path, { ...envelope(settings, version), ...value });
       if (close) setEditing(null);
       await store.invalidateQueries({ queryKey: key });
+      if (capacityAvailable) void store.invalidateQueries({ queryKey: ["study", "capacity"] });
       setMessage(t("Zapisano.", "Saved."));
     } catch { setMessage(t("Zapis się nie udał. Sprawdź zakres i spróbuj ponownie.", "Could not save. Check the scope and try again.")); }
     finally { setWorking(false); }
   }
   return <>
-    <section className="panel"><h2>{t("Najbliższe 7 dni","Next 7 days")}</h2><p>{t("Minuty to suma planów celów; powtórki to aktualnie znane terminy FSRS.","Minutes sum goal plans; reviews are currently known FSRS due dates.")}</p>
+    {capacity.data?.projection ? <Suspense fallback={<Status t={t} />}>
+      <CapacityWeek profile={capacity.data} settings={settings} offline={offline} t={t} />
+    </Suspense> : <section className="panel"><h2>{t("Najbliższe 7 dni","Next 7 days")}</h2><p>{t("Minuty to suma planów celów. Powtórki to aktualnie znane terminy FSRS.","Minutes sum goal plans. Reviews show currently known FSRS due dates.")}</p>
     {week.isError&&<button onClick={()=>void week.refetch()}>{t("Ponów odczyt","Retry loading")}</button>}
     {week.data&&<><div className="week-bars" aria-hidden="true">{week.data.map(day=><div key={day.day}><span>{day.day.slice(5)}</span><meter min={0} max={Math.max(1,...week.data!.map(item=>item.minutes))} value={day.minutes}/></div>)}</div><table><thead><tr><th>{t("Dzień","Day")}</th><th>{t("Minuty","Minutes")}</th><th>{t("Powtórki","Reviews")}</th><th>{t("Zaległe","Overdue")}</th></tr></thead><tbody>{week.data.map(day=><tr key={day.day}><td>{day.day}</td><td>{day.minutes}</td><td>{day.reviews}</td><td>{day.overdue}</td></tr>)}</tbody></table></>}
-    </section>
+    </section>}
     <section className="panel catalog-form">
       <div className="title-row"><h2>{t("Cele nauki", "Study goals")}</h2>
         <button disabled={disabled} onClick={() => setEditing("new")}>{t("Dodaj cel", "Add goal")}</button></div>
+      {capacityAvailable && <Suspense fallback={<Status t={t} />}>
+        <CapacityProfile settings={settings} t={t} offline={offline} goals={listing.data} editToday={params.get("capacity") === "less"} />
+      </Suspense>}
       {message && <p role="status">{message}</p>}
       {listing.isError && <p role="alert">{t("Brak dostępu do planu.", "Could not load the plan.")}</p>}
       {editing && <GoalForm key={editing === "new" ? "new" : editing.id}
@@ -245,7 +269,7 @@ export function StudyGoals({ settings, t, offline, sets, params }: {
       {editing && <button onClick={() => setEditing(null)}>{t("Anuluj", "Cancel")}</button>}
       {listing.data && !!listing.data.items.length && <p>{t("Unikalne fiszki we wszystkich celach", "Distinct cards across all goals")} · {
         t("pozostało", "remaining")} {listing.data.unique_remaining} · {t("dziś wykonano", "done today")} {listing.data.unique_today}</p>}
-      {listing.data?.items.map(item => <GoalCard key={item.id} item={item} today={listing.data.today} t={t} disabled={disabled} settings={settings}
+      {listing.data?.items.map(item => <GoalCard key={item.id} item={item} today={listing.data.today} t={t} disabled={disabled} settings={settings} capacity={capacity.data}
         edit={() => setEditing(item)}
         replan={deadline => {
           if (window.confirm(t("Zapisać zaproponowany termin?", "Save the suggested deadline?"))) {

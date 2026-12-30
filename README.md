@@ -18,6 +18,7 @@ LernBetter to aplikacja do nauki w sieci lokalnej. Panel serwera działa na Wind
 - W tabeli edytora można wkleić dwukolumnowy arkusz, sprawdzić niepełne i powtarzające się fiszki oraz wykonać dosłowną zamianę tekstu z podglądem. Nowe obrazy PNG/JPEG można przyciąć przed przesłaniem.
 - Profile ustawień nauki, ćwiczeń i testów są zapisywane w bibliotece konta. W dyktandzie dostępne są trzy odsłuchy z przerwami; przed oddaniem testu można przejrzeć braki i oznaczenia, a oddane podejścia porównać.
 - Plan tygodniowy pokazuje minuty celów i aktualne terminy FSRS osobno. Podgląd zmiany celu, gotowość w wymaganych kierunkach oraz historia pojedynczej fiszki są dostępne w postępach. Drukowanie można ograniczyć do fiszek z gwiazdką lub do poprawy.
+- W **Postępy → Plan nauki → Połącz plany** można ustawić wspólny budżet dla kilku celów. Każdy dzień ma osobny limit od 0 do 720 minut, a zero oznacza wolne. Można zapisać wyjątki dat, wyłączyć naukę w dniu sprawdzianu i sprawdzić wpływ zmian przed zapisem. Widok **Mój tydzień** pokazuje 28 dni, odlicza zmierzoną aktywność i pozwala rozpocząć dzisiejszy blok. Przydział i czas są szacunkami. Kalendarz ICS jest kopią bieżącego planu, domyślnie bez nazw celów. Profil i jego ustawienia przenoszą się razem z prywatną biblioteką.
 - Dyktando z lokalną syntezą mowy oraz podgląd i potwierdzanie resetu postępów.
 - Rejestracja i logowanie, lokalna CAPTCHA, ograniczenia rejestracji oraz kody administratora.
 - Oddzielne bazy SQLCipher, szyfrowane załączniki oraz zaszyfrowane kopie kont `.lbaccounts`.

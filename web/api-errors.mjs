@@ -1,6 +1,12 @@
 const messages = {
   set_view_changed: ["Widok zestawu zmienił się. Wczytaj aktualne fiszki.","The set view changed. Load the latest cards."],
   lesson_changed: ["Zmieniono zakres lub postępy. Sprawdź nowy plan.","Scope or progress changed. Review the new plan."],
+  capacity_changed: ["Budżet nauki się zmienił. Sprawdź nowy podgląd przed zapisem.", "The study budget changed. Review a new preview before saving."],
+  capacity_invalid_day: ["Wybierz prawidłową datę.", "Choose a valid date."],
+  capacity_invalid_range: ["Wybierz maksymalnie 31 kolejnych dni bez powtarzania dat.", "Choose up to 31 consecutive days without repeating dates."],
+  capacity_past_day: ["Data już minęła. Zmień zakres i sprawdź nowy podgląd.", "That date has passed. Update the range and review a new preview."],
+  capacity_exception_limit: ["Budżet może zawierać do 366 wyjątków dat.", "The budget can contain up to 366 date exceptions."],
+  capacity_invalid_cap: ["Razem ze zmierzonym czasem limit dnia przekracza 720 minut.", "With measured study time, the daily limit exceeds 720 minutes."],
   contrast_changed: ["Treść albo stan pary się zmieniły. Odczytaj aktualne dane.", "The content or pair state changed. Reload the current data."],
   contrast_ineligible: ["Fiszki się zmieniły lub zestaw jest niedostępny.", "The flashcards changed or the set is unavailable."],
   contrast_ambiguous: ["Wybierz fiszki z różnymi pytaniami i jednoznacznymi odpowiedziami. Sprawdź również aliasy.", "Choose cards with distinct prompts and unambiguous answers. Check their aliases too."],

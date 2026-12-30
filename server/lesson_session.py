@@ -126,7 +126,8 @@ def public_lesson(db,row,snapshot):
     extendable=lesson['cursor']<len(lesson['items']) or (phase=='round' and row['position']<len(snapshot['slots'])) or any(len(set(lesson['reviewed'][r['after']:])-{by_id(lesson)[k]['key'][0]})>=3 for k,r in lesson['pending_retries'].items())
     return {'can_extend':extendable,'kind':lesson['kind'],'planned':len(lesson['items']),'practiced':outcome['practiced'],
             'current':current,'retries':len(lesson['retries_used']),'remaining':len([i for i in outcome['items'] if i['category'] in ('return','remaining')]),
-            'result':outcome if phase=='complete' else None,'parent_session_id':lesson.get('parent_session_id')}
+            'result':outcome if phase=='complete' else None,'parent_session_id':lesson.get('parent_session_id')} | (
+                {'scope_kind': 'capacity'} if lesson.get('scope', {}).get('kind') == 'capacity' else {})
 
 
 def start_check(library,actor,command,ident):

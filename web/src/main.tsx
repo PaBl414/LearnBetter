@@ -201,7 +201,8 @@ function App() {
           <UnavailableFeature t={t} capabilities={settings.data.capabilities} feature={feature} /> :
         <ChunkBoundary key={location.pathname} t={t}><Suspense fallback={<Status t={t} />}>
         <Routes>
-          <Route path="/" element={<LibraryPage home t={t} onCreate={canCreate ? openCreate : undefined} onImport={canCreate && !offline ? paste.open : undefined} />} />
+          <Route path="/" element={<LibraryPage home t={t} settings={settings.data} offline={offline}
+            onCreate={canCreate ? openCreate : undefined} onImport={canCreate && !offline ? paste.open : undefined} />} />
           <Route path="/library" element={<CatalogPage settings={settings.data} t={t} offline={offline} onImport={canCreate && !offline ? paste.open : undefined} />} />
           <Route path="/material/:id" element={<MaterialPage t={t} settings={settings.data} offline={offline} />} />
           <Route path="/study/:id" element={<StudyPage t={t} settings={settings.data} />} />

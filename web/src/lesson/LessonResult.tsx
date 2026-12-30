@@ -3,7 +3,7 @@ import { Link,useLocation,useNavigate } from "react-router-dom";
 import { api, envelope, canRetryCommand, type Settings, type Envelope } from "../api";
 import type { Translate } from "../i18n";
 import { reasonLabel } from "./LessonSetup";
-export type LessonInfo={can_extend:boolean;kind:"lesson"|"check";planned:number;practiced:number;current:{reason:string;retry:boolean;sources:number}|null;retries:number;remaining:number;parent_session_id:string|null;result:null|{planned:number;practiced:number;counts:Record<string,number>;items:{id:string;key:[string,number,string];material:string;reason:string;category:string;attempted:boolean;answer:unknown;grade:{rule:string;correct:boolean}|null}[]}};
+export type LessonInfo={can_extend:boolean;kind:"lesson"|"check";scope_kind?:"capacity";planned:number;practiced:number;current:{reason:string;retry:boolean;sources:number}|null;retries:number;remaining:number;parent_session_id:string|null;result:null|{planned:number;practiced:number;counts:Record<string,number>;items:{id:string;key:[string,number,string];material:string;reason:string;category:string;attempted:boolean;answer:unknown;grade:{rule:string;correct:boolean}|null}[]}};
 export function LessonResult({id,lesson,settings,t,offline}:{id:string;lesson:LessonInfo;settings:Settings;t:Translate;offline:boolean}){
   const navigate=useNavigate();const [pending,setPending]=useState<Envelope>();const [busy,setBusy]=useState(false);const [error,setError]=useState(false);
   const {state:routeState}=useLocation();

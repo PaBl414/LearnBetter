@@ -24,7 +24,7 @@ def execute(name,command):
         if match:total=int(match.group(1))
         match=re.search(r"OK \(skipped=(\d+)\)",output)
         if match:skipped=int(match.group(1))
-        if code==0 and (metric:=re.search(r"^[VW]_METRICS (\{.*\})$",output,re.MULTILINE)):
+        if code==0 and (metric:=re.search(r"^[VWX]_METRICS (\{.*\})$",output,re.MULTILINE)):
             measurements=json.loads(metric.group(1))
         status="passed" if code==0 else "failed"
         if name.startswith("browser-") and code==2:
@@ -45,7 +45,8 @@ def main():
     parser=argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--browser",action="store_true")
     parser.add_argument("--chromium-executable",type=Path)
-    parser.add_argument("--area",choices=("S","T","U","V","W"),default="S")
+    parser.add_argument("--firefox-executable",type=Path)
+    parser.add_argument("--area",choices=("S","T","U","V","W","X"),default="S")
     parser.add_argument("--output",type=Path,default=Path("build/qa/report.json"))
     args=parser.parse_args()
     python=sys.executable
@@ -56,19 +57,25 @@ def main():
             ("build",[npm,"--prefix","web","run","build"])]
     if args.area=="V":
         checks.append(("benchmark-v",[python,"-m","tests.area_v_benchmark","--baseline","c81b50e"]))
+    if args.area=="X":
+        checks.append(("benchmark-x",[python,"-m","tests.area_x_benchmark"]))
     if args.browser:
         checks += [("browser-chromium-smoke",[python,"-m","tests.stage_62_browser","chromium","--smoke"]),
                    ("browser-chromium",[python,"-m","tests.stage_62_browser","chromium"]),
                    ("browser-firefox",[python,"-m","tests.stage_62_browser","firefox"])]
     if args.browser and args.area=="U":
         checks.append(("browser-workshop",[python,"-m","tests.stage_62_browser","chromium","--workshop"]))
-    if args.browser and args.area in ("V","W"):
+    if args.browser and args.area in ("V","W","X"):
         checks.extend(("browser-"+engine+"-area-"+args.area.lower(),[python,"-m","tests.stage_62_browser",engine,"--area",args.area])
                       for engine in ("chromium","firefox"))
     if args.chromium_executable:
         for name, command in checks:
             if name.startswith("browser-chromium"):
                 command.extend(("--executable", str(args.chromium_executable.resolve())))
+    if args.firefox_executable:
+        for name, command in checks:
+            if name.startswith("browser-firefox"):
+                command.extend(("--executable", str(args.firefox_executable.resolve())))
     results=[execute(name,command) for name,command in checks]
     results += [{"id":key,"status":"manual-pending"} for key in ("physical-touch","keyboard-200-percent","sound","cross-device-visual")]
     report={"area":args.area,"run_id":str(uuid4()),"system":platform.system(),"python":platform.python_version(),

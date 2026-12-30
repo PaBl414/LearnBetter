@@ -163,8 +163,23 @@ def add_progress(app, report, goals, device, *, private=False):
         device(request)
         with database(report.library.path, snapshot=True) as db:
             instant = report.clock()
-            agenda = study_coach.agenda(db, instant, goals)
+            plan = None
             if private:
+                from server.capacity_projection import public_block
+                from server.study_capacity import StudyCapacity, read_profile
+
+                profile = read_profile(db)
+                plan = StudyCapacity(report.library).project_capacity(db, instant)
+            agenda = study_coach.agenda(db, instant, goals if plan is None else None)
+            if private:
+                if plan is not None:
+                    today = plan["days"][0]
+                    agenda["capacity"] = {"revision": profile["revision"], "resumable_id": plan["resumable_id"],
+                                          "missed_day": plan["missed_day"], "day": today["day"],
+                                          "block": public_block(today["blocks"][0]) if today["blocks"] else None,
+                                          "unplaced": sum(plan["unplaced"].values()),
+                                          "goals": {ident: state["title"] for ident, state in plan["goals"].items()}}
+                    agenda["refresh_after_ms"] = min(agenda["refresh_after_ms"], plan["refresh_after_ms"])
                 from server.contrast import Contrast
                 exists = db.execute("SELECT 1 FROM contrast_checkpoint WHERE status IN ('armed','active') LIMIT 1").fetchone()
                 if exists:

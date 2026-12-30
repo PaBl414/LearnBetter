@@ -1,6 +1,6 @@
 # Stan projektu
 
-Domyślne wydanie używa kont i lokalnego adresu HTTP. Instrukcje uruchomienia na Windowsie i Linuksie są w [README](../README.md). Listę planowanych zmian i stan ich realizacji zawiera [plan ulepszeń](plan-ulepszen-sol-6.2.md).
+Domyślne wydanie używa kont i lokalnego adresu HTTP. Instrukcje uruchomienia na Windowsie i Linuksie oraz opis dostępnych funkcji są w [README](../README.md).
 
 | Funkcja | Konta HTTP | Starszy tryb HTTPS |
 |---|---|---|

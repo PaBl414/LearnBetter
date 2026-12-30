@@ -25,7 +25,9 @@ function MaterialList({ items, t, backTo }: { items: (Material & {last_studied_a
   </li>)}</ul>;
 }
 
-export function LibraryPage({ home, t, onCreate, onImport }: { home?: boolean; t: Translate; onCreate?: () => void; onImport?: () => void }) {
+export function LibraryPage({ home, t, onCreate, onImport, settings, offline }: {
+  home?: boolean; t: Translate; onCreate?: () => void; onImport?: () => void; settings: Settings; offline: boolean;
+}) {
   const [params, setParams] = useSearchParams();
   const current = useLocation();
   const sets = useQuery({ queryKey: home ? ["library", "recent"] : ["library"], queryFn: () => api<(Material & {last_studied_at?: string | null})[]>(home ? "library/recent" : "library") });
@@ -33,7 +35,7 @@ export function LibraryPage({ home, t, onCreate, onImport }: { home?: boolean; t
   const filter = home ? "" : (params.get("q") ?? "").trim();
   const items = (sets.data ?? []).filter(item => normalize(item.title).includes(normalize(filter)));
   return <>
-    {home ? <TodayStudy t={t} onCreate={onCreate} onImport={onImport}/> : <h1 id="page-title" tabIndex={-1}>{t("Biblioteka", "Library")}</h1>}
+    {home ? <TodayStudy t={t} onCreate={onCreate} onImport={onImport} settings={settings} offline={offline}/> : <h1 id="page-title" tabIndex={-1}>{t("Biblioteka", "Library")}</h1>}
     <RefreshIndicator t={t} active={sets.isFetching&&!sets.isPending}/>{sets.isPending ? <Status t={t} variant="list" /> : sets.isError ? <Status t={t} error retry={() => void sets.refetch()} /> :
       items.length ? <>
         {home && <h2>{t("Ostatnie zestawy", "Recent sets")}</h2>}

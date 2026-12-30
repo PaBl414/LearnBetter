@@ -7,10 +7,14 @@ import { api, canRetryCommand, envelope, hasFeature, refreshInterval, useConnect
 import { pairLink, type PairSummary } from "./contrast/types";
 import type { Translate } from "./i18n";
 import { learnPath } from "./goals";
+import CapacityStart from "./capacity/CapacityStart";
+import type { Block } from "./capacity/api";
 
 type Agenda = { refresh_after_ms?:number; today: string; timezone: string; due: number; has_cards: boolean;
   goal: (Parameters<typeof learnPath>[0] & { title: string; today_planned: number; today_completed: number; today_minutes: number }) | null;
-  pending: Resume | null; resumable: Resume[]; contrast_due?: number };
+  pending: Resume | null; resumable: Resume[]; contrast_due?: number;
+  capacity?: { revision: number; resumable_id: string | null; missed_day: boolean; block: Block | null;
+    unplaced: number; goals: Record<string, string> } };
 type Resume = { lesson_kind?:string; id: string; mode: string; at: string; deadline_ms: number | null; scope_title?: string | null };
 const resumePath = (pending: Resume) => (pending.mode === "flashcards" ? "/flashcards/" : pending.mode === "exam" ? "/exam/"
     : pending.mode === "questions" ? "/exercise/" : "/learn/") + pending.id;
@@ -23,16 +27,28 @@ type Evidence = { refresh_after_ms?:number; items: Mistake[]; difficult: Mistake
   contrast_pairs?: PairSummary[]; total: number; page: number; directions: Mistake["direction"][] };
 type UndoPoint = { id: string; kind: string; created_at: string; with_cards: number };
 
-export function TodayStudy({ t, onCreate, onImport }: { t: Translate; onCreate?: () => void; onImport?: () => void }) {
+export function TodayStudy({ t, onCreate, onImport, settings, offline }: {
+  t: Translate; onCreate?: () => void; onImport?: () => void; settings: Settings; offline: boolean;
+}) {
   const connected=useConnectionHealth();
   const agenda = useQuery({ queryKey: ["study", "today"], queryFn: () => api<Agenda>("progress/today"),
     refetchInterval: query=>refreshInterval(connected,query.state.data,30000),refetchOnWindowFocus:"always" });
   const data = agenda.data;
-  const pending = data?.pending?.mode==="exam"&&data.pending.deadline_ms!==null?data.pending:data?.resumable.find(i=>i.lesson_kind==="lesson")??data?.pending;
+  const capacity = data?.capacity;
+  const exam = data?.pending?.mode === "exam" && data.pending.deadline_ms !== null ? data.pending : null;
+  const pending = exam ?? (capacity ? data?.resumable.find(item => item.id === capacity.resumable_id) :
+    data?.resumable.find(item => item.lesson_kind === "lesson") ?? data?.pending);
   const others=data?.resumable.filter(i=>i.id!==pending?.id)??[];
   const resume = pending && resumePath(pending);
   const goal=data?.goal;
+  const hideTime = settings.local.hide_time ?? settings.global.hide_time;
   const summary = !data ? null : pending ? t("Wróć do rozpoczętej sesji", "Continue your current session")+(pending.scope_title?" · "+pending.scope_title:"") :
+    capacity?.block ? (capacity.missed_day ? t("Plan od dzisiaj", "Plan from today") : t("Następny blok", "Next block")) +
+      " · " + capacity.block.planned_questions + " " + t("pytań", "questions") +
+      (hideTime ? "" : " · " + capacity.block.minutes + " min") + (capacity.block.shared_count ?
+        " · " + capacity.block.shared_count + " " + t("wspólnych", "shared") : "") +
+      (capacity.block.goal_ids.length ? " · " + capacity.block.goal_ids.map(id => capacity.goals[id]).filter(Boolean).join(", ") : "") :
+    capacity && data.has_cards ? t("Plan od dzisiaj", "Plan from today") :
     !data.has_cards ? t("Przykład: stolica Polski → Warszawa", "Example: capital of Poland → Warsaw") :
     data.due>0 ? t("Fiszki do powtórki", "Cards due for review")+" · "+data.due :
     goal ? goal.title+" · "+goal.today_completed+"/"+goal.today_planned+" · "+goal.today_minutes+" min" :
@@ -50,9 +66,17 @@ export function TodayStudy({ t, onCreate, onImport }: { t: Translate; onCreate?:
           pending&&resume ? <Link className="primary" to={resume}>{pending.lesson_kind==="lesson"?t("Wznów lekcję","Resume lesson"):pending.mode==="exam"?t("Wznów test", "Resume exam"):t("Wznów", "Resume")+" · "+sourceLabel(pending.mode,t)}</Link> :
           !data.has_cards ? onImport&&onCreate ? <><button className="primary" onClick={onImport}>{t("Wklej fiszki", "Paste flashcards")}</button><button className="hero-secondary" onClick={onCreate}>{t("Utwórz pusty zestaw", "Create an empty set")}</button></> :
             <p>{t("Poproś właściciela o dodanie fiszek.", "Ask the owner to add flashcards.")}</p> :
+          capacity?.block ? <CapacityStart block={capacity.block} resumable={capacity.resumable_id}
+            revision={capacity.revision} settings={settings} offline={offline} t={t} /> :
+          capacity ? <Link className="primary" to="/progress?tab=plan">{t("Zobacz wspólny plan", "View the shared plan")}</Link> :
           data.due>0 ? <Link className="primary" to="/flashcards?review=1">{t("Powtórki", "Reviews")} ({data.due})</Link> :
           goal ? <Link className="primary" to={learnPath(goal)}>{t("Ucz się według celu", "Study for this goal")}</Link> :
             <Link className="primary" to="/learn?minutes=5">{t("Ucz się 5 minut", "Study for 5 minutes")}</Link>}
+          {capacity && <>
+            <Link to="/progress?tab=plan&capacity=less">{t("Dzisiaj mam mniej czasu", "I have less time today")}</Link>
+            {!!capacity.unplaced && <Link to="/progress?tab=plan#capacity-shortfall">{t("Zobacz, czego może zabraknąć", "See what might not fit")}</Link>}
+            {!!data?.due && <Link to="/flashcards?review=1">{t("Powtórki FSRS", "FSRS reviews")} ({data.due})</Link>}
+          </>}
           {data?.has_cards&&<Link to="/learn?tab=lesson">{pending?.lesson_kind==="lesson"?t("Ułóż inną","Plan another"):t("Ułóż lekcję","Plan a lesson")}</Link>}
           {!!data?.contrast_due&&<Link to="/progress/contrast?tab=due">{t("Sprawdź mylone pojęcia","Check confused concepts")} ({data.contrast_due})</Link>}
           <Link to="/library" className="hero-link">{t("Biblioteka", "Library")}<Icon name="arrow"/></Link>

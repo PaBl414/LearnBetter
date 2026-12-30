@@ -6,7 +6,7 @@ import json
 from math import ceil
 from uuid import uuid4, uuid5, NAMESPACE_URL
 
-from server.database import database
+from server.database import database, now
 from server.library import Conflict, Missing, encode
 from server.progress import ProgressReport
 
@@ -101,6 +101,7 @@ class Goals:
         self.library = library
         self.report = report or ProgressReport(library)
         self.clock = self.report.clock
+        self.capacity_reminder_check = None
 
     @staticmethod
     def config(db):
@@ -190,6 +191,14 @@ class Goals:
                 if key in days:
                     days[key]["reviews"]+=1
                     if due<today: days[key]["overdue"]+=1
+            from server.study_capacity import StudyCapacity
+            from server.capacity_projection import public_block
+
+            capacity = StudyCapacity(self.library).project_capacity(db, instant)
+            if capacity is not None:
+                for day in capacity["days"][:7]:
+                    days[day["day"]].update(minutes=day["planned_ms"] // 60000,
+                                             capacity=day | {"blocks": [public_block(block) for block in day["blocks"]]})
             return list(days.values())
 
     def preview(self, goal, ident=None):
@@ -224,28 +233,34 @@ class Goals:
             return values
         return self.library._command(actor, command, "progress/reminders", values, apply)
 
-    def save(self, actor, command, ident, goal):
-        def apply(db):
-            key = ident or str(uuid4())
-            existing = self.require(db, key) if ident else None
-            if existing and existing["revision"] != command["base_revision"]:
-                raise Conflict("Cel zmienił się na innym urządzeniu.")
-            if not self.report.exercises.cards(db, goal["filters"]):
-                raise Conflict("Zakres celu nie zawiera kart.")
-            db.execute("""INSERT INTO study_goal VALUES (?,?,?,?,?,?,?,?,?,1,?) ON CONFLICT(id) DO UPDATE SET
+    def save_goal_in_db(self, db, ident, goal, base_revision):
+        key = ident or str(uuid4())
+        existing = self.require(db, key) if ident else None
+        if existing and existing["revision"] != base_revision:
+            raise Conflict("Cel zmienił się na innym urządzeniu.")
+        if not self.report.exercises.cards(db, goal["filters"]):
+            raise Conflict("Zakres celu nie zawiera kart.")
+        db.execute("""INSERT INTO study_goal VALUES (?,?,?,?,?,?,?,?,?,1,?) ON CONFLICT(id) DO UPDATE SET
                 title=excluded.title,filters_json=excluded.filters_json,direction=excluded.direction,deadline=excluded.deadline,
                 weekdays_json=excluded.weekdays_json,days_off_json=excluded.days_off_json,minutes=excluded.minutes,reminder=excluded.reminder,
                 revision=study_goal.revision+1""", (key, goal["title"], encode(goal["filters"]), goal["direction"],
                     goal["deadline"], encode(goal["weekdays"]), encode(goal.get("days_off", [])), goal["minutes"],
                     int(goal["reminder"]), self.clock().isoformat()))
-            self.library._event(db, "study", key)
-            return self.require(db, key)
+        return self.require(db, key)
+
+    def save(self, actor, command, ident, goal):
+        def apply(db):
+            result = self.save_goal_in_db(db, ident, goal, command["base_revision"])
+            self.library._event(db, "study", result["id"])
+            return result
         return self.library._command(actor, command, "progress/goal", [ident, goal], apply)
 
     def remove(self, actor, command, ident):
         def apply(db):
             if self.require(db, ident)["revision"] != command["base_revision"]:
                 raise Conflict("Cel zmienił się na innym urządzeniu.")
+            db.execute("""UPDATE study_capacity SET revision=revision+1,updated_at=?
+                          WHERE slot=1 AND EXISTS (SELECT 1 FROM study_capacity_goal WHERE goal_id=?)""", (now(), ident))
             db.execute("DELETE FROM notification WHERE id IN (SELECT notice_id FROM study_reminder WHERE goal_id=?)", (ident,))
             db.execute("DELETE FROM study_goal WHERE id=?", (ident,))
             self.library._event(db, "study", ident)
@@ -254,15 +269,25 @@ class Goals:
         return self.library._command(actor, command, "progress/remove-goal", ident, apply)
 
     def notify(self):
+        from server.study_capacity import read_profile
+
         with database(self.library.path, snapshot=True) as db:
             zone = self.report.timezone(db)
             instant = self.clock().astimezone(zone)
             today = instant.date()
             config = self.config(db)
+            profile = read_profile(db)
+            combine = profile["enabled"] and profile["combined_reminder"]
             due = []
+            combined = False
             for day in (today - timedelta(days=1), today):
                 cutoff = reminder_at(day, config, zone)
                 if cutoff.date() != today or instant < cutoff:
+                    continue
+                if combine:
+                    combined = True
+                    continue
+                if db.execute("SELECT 1 FROM study_capacity_reminder WHERE local_day=?", (today.isoformat(),)).fetchone():
                     continue
                 goals = db.execute("""SELECT * FROM study_goal g WHERE reminder=1 AND deadline>=?
                      AND NOT EXISTS (SELECT 1 FROM study_reminder r WHERE r.goal_id=g.id AND r.local_day=?)""",
@@ -273,10 +298,14 @@ class Goals:
                         plan = self.project(db, goal, day, sample=1)
                         if plan["days"] and (plan["days"][0]["cards"] or plan["days"][0]["review"]):
                             due.append((goal, day.isoformat()))
+        if combined:
+            self.notify_capacity(instant, zone, config, profile)
+            return
         if not due:
             return
         with database(self.library.path, write=True) as db:
-            if self.config(db) != config or self.report.timezone(db) != zone:
+            if (self.config(db) != config or self.report.timezone(db) != zone or
+                    read_profile(db) != profile):
                 return
             for goal, day in due:
                 current = db.execute("SELECT revision FROM study_goal WHERE id=?", (goal["id"],)).fetchone()
@@ -288,9 +317,40 @@ class Goals:
                 if saved.rowcount:
                     self.library._event(db, "notifications", ident)
 
+    def notify_capacity(self, instant, zone, config, profile):
+        from server.study_capacity import StudyCapacity, read_profile
+
+        day = instant.date().isoformat()
+        with database(self.library.path, write=True) as db:
+            if self.config(db) != config or self.report.timezone(db) != zone or read_profile(db) != profile:
+                return
+            if db.execute("""SELECT 1 FROM study_capacity_reminder WHERE local_day=?
+                UNION ALL SELECT 1 FROM study_reminder r JOIN notification n ON n.id=r.notice_id
+                WHERE substr(n.created_at,1,10)=? LIMIT 1""", (day, day)).fetchone():
+                return
+            goals = {row[0] for row in db.execute("SELECT id FROM study_goal WHERE reminder=1 AND deadline>=?", (day,))}
+            if not goals:
+                return
+            sequence = db.execute("SELECT coalesce(max(seq),0) FROM change_event").fetchone()[0]
+            key = (day, str(zone), profile["revision"], sequence)
+            if self.capacity_reminder_check and self.capacity_reminder_check[0] == key:
+                if instant.timestamp() < self.capacity_reminder_check[1]:
+                    return
+            projection = StudyCapacity(self.library).project_capacity(db, instant.astimezone(timezone.utc))
+            if not any(goals.intersection(item["sources"])
+                       for block in projection["days"][0]["blocks"] for item in block["items"]):
+                self.capacity_reminder_check = key, instant.timestamp() + projection["refresh_after_ms"] / 1000
+                return
+            ident = str(uuid4())
+            db.execute("INSERT INTO notification VALUES (?,'study_reminder',?)", (ident, instant.isoformat()))
+            db.execute("INSERT INTO study_capacity_reminder VALUES (?,?)", (day, ident))
+            self.library._event(db, "notifications", ident)
+
     def panel_reminders(self):
         with database(self.library.path, snapshot=True) as db:
             today = self.clock().astimezone(self.report.timezone(db)).date()
+            if db.execute("SELECT 1 FROM study_capacity_reminder WHERE local_day=?", (today.isoformat(),)).fetchone():
+                return ["Zaplanowana nauka"]
             return [row[0] for row in db.execute("""SELECT DISTINCT g.title FROM study_reminder r JOIN study_goal g ON g.id=r.goal_id
                                             JOIN notification n ON n.id=r.notice_id WHERE substr(n.created_at,1,10)=?
                                             ORDER BY g.deadline,g.title""", (today.isoformat(),))]

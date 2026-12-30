@@ -80,6 +80,54 @@ def form(item, reason, available, answers):
 def canonical_scope(scope):
     return {k: sorted(v) if k in ("goal_ids", "card_ids") else v for k,v in scope.items() if v is not None}
 
+def candidate_evidence(db, cards, instant):
+    evidence = list(attempt_evidence(db))
+    activity = {}; written = set(); errors = set(); independent_at = {}
+    reset_at={row[0]:row[1] for row in db.execute("SELECT card_id,path_at FROM progress_reset WHERE path_at IS NOT NULL")}
+    for value, _, is_text, independent, _ in evidence:
+        ident, rev, side, _, at, correct, _, _ = value
+        key = (ident, rev, side)
+        if ident in cards and cards[ident]["knowledge_revision"] == rev and side in SIDES and at>reset_at.get(ident,""):
+            activity[key] = max(at, activity.get(key, ""))
+            if correct and independent:
+                independent_at[key]=max(at,independent_at.get(key,""))
+                if is_text:written.add(key)
+    for item in mistakes(db,instant,full=True,status="open",prepared=evidence):
+        if item["current"] and item["latest"]["at"]>reset_at.get(item["id"],""): errors.add((item["id"],item["version"],item["direction"]))
+    return activity, written, errors, independent_at
+
+
+def lesson_candidates(library, db, cards, refs, activity, written, errors, due_keys, snoozed, reserved, skipped):
+    allowed_cards=[cards[i] for i in sorted({key[0] for key in refs})]
+    present={m["image"] for c in allowed_cards for m in c["options"].get("media",{}).values() if m.get("image") and library.media_path(m["image"]).is_file()}
+    alternatives=defaultdict(set); related=defaultdict(set)
+    def norm(v): return text(plain(v),"strict",True)
+    for c in allowed_cards:
+        for side in SIDES:
+            item=candidate(c,side); group=(side,item["language"]); author=item["author"]
+            alternatives[group].add(norm(item["answer"]))
+            related[group+(norm(item["prompt"]),)].update(norm(v) for v in [item["answer"],*item["aliases"],*author.get("required",[]),*(a for g in author.get("required_aliases",[]) for a in g)])
+    samples=timing_samples(db); candidates=[]
+    for key,sources in sorted(refs.items()):
+        ident,rev,side=key
+        if key in snoozed: skipped["deferred"]+=1; continue
+        if ident in reserved: skipped["reserved"]+=1; continue
+        card=cards[ident]; item=candidate(card,side); group=(side,item["language"])
+        reason=classify_candidate(key in activity,key in written,key in errors,key in due_keys)
+        valid=related[group+(norm(item["prompt"]),)]
+        custom={norm(v) for v in card["options"].get("distractors",[])} if side=="back" else set()
+        # Same normalization and exclusion as the shared generator.
+        has_wrong = any(value and value not in valid for value in alternatives[group]) or any(
+            value and value not in valid for value in custom)
+        qkind=form(item,reason,present,has_wrong)
+        if not qkind: skipped["unsupported"]+=1; continue
+        cost,source=cost_for(qkind,samples); retry_kind=form(item,"repair",present,False); retry_cost=cost_for(retry_kind or qkind,samples)[0]; lead=min(sources,key=lambda i:(sources[i],i)) if sources else card["material_id"]
+        candidates.append({"key":list(key),"id":digest(list(key))[:24],"material":card["material_id"],"card_revision":card["revision"],
+            "reason":reason,"kind":qkind,"cost":cost,"retry_cost":retry_cost,"estimate_source":source,"sources":sorted(sources),"lead":lead,
+            "deadline":sources.get(lead,"9999-12-31"),"last":activity.get(key,""),"independent":key in written})
+    return candidates, allowed_cards, present
+
+
 class LessonPlanner:
     def __init__(self, library, clock=utc_now):
         self.library = library
@@ -92,19 +140,7 @@ class LessonPlanner:
         spec = {"scope": scope, "minutes": spec["minutes"]}
         cards = {c["id"]: c for c in self.exercises.cards(db,{})}
         materials = {row["id"]: dict(row) for row in db.execute("SELECT id,title,revision FROM material WHERE kind='set' AND trashed_at IS NULL AND archived_at IS NULL")}
-        evidence = list(attempt_evidence(db))
-        activity = {}; written = set(); errors = set(); independent_at = {}
-        reset_at={row[0]:row[1] for row in db.execute("SELECT card_id,path_at FROM progress_reset WHERE path_at IS NOT NULL")}
-        for value, _, is_text, independent, _ in evidence:
-            ident, rev, side, _, at, correct, _, _ = value
-            key = (ident, rev, side)
-            if ident in cards and cards[ident]["knowledge_revision"] == rev and side in SIDES and at>reset_at.get(ident,""):
-                activity[key] = max(at, activity.get(key, ""))
-                if correct and independent:
-                    independent_at[key]=max(at,independent_at.get(key,""))
-                    if is_text:written.add(key)
-        for item in mistakes(db,instant,full=True,status="open",prepared=evidence):
-            if item["current"] and item["latest"]["at"]>reset_at.get(item["id"],""): errors.add((item["id"],item["version"],item["direction"]))
+        activity, written, errors, independent_at = candidate_evidence(db, cards, instant)
         due = {row[0] for row in db.execute("""SELECT f.card_id FROM flashcard_schedule f JOIN card c ON c.id=f.card_id
             AND c.knowledge_revision=f.knowledge_revision WHERE f.due_at<=?""", (instant.isoformat(),))}
         reserved = {row[0] for row in db.execute("SELECT card FROM offline_reservation WHERE day=? AND used=0", (today.isoformat(),))}
@@ -160,32 +196,8 @@ class LessonPlanner:
         for key in refs:
             if key not in snoozed and key[0] not in reserved: by_card[key[0]].append(key)
         due_keys={min(keys,key=lambda k:(k not in errors,activity.get(k,""),SIDES.index(k[2]))) for ident,keys in by_card.items() if ident in due}
-        allowed_cards=[cards[i] for i in sorted({key[0] for key in refs})]
-        present={m["image"] for c in allowed_cards for m in c["options"].get("media",{}).values() if m.get("image") and self.library.media_path(m["image"]).is_file()}
-        alternatives=defaultdict(set); related=defaultdict(set)
-        def norm(v): return text(plain(v),"strict",True)
-        for c in allowed_cards:
-            for side in SIDES:
-                item=candidate(c,side); group=(side,item["language"]); author=item["author"]
-                alternatives[group].add(norm(item["answer"]))
-                related[group+(norm(item["prompt"]),)].update(norm(v) for v in [item["answer"],*item["aliases"],*author.get("required",[]),*(a for g in author.get("required_aliases",[]) for a in g)])
-        samples=timing_samples(db); candidates=[]
-        for key,sources in sorted(refs.items()):
-            ident,rev,side=key
-            if key in snoozed: skipped["deferred"]+=1; continue
-            if ident in reserved: skipped["reserved"]+=1; continue
-            card=cards[ident]; item=candidate(card,side); group=(side,item["language"])
-            reason=classify_candidate(key in activity,key in written,key in errors,key in due_keys)
-            valid=related[group+(norm(item["prompt"]),)]
-            custom={norm(v) for v in card["options"].get("distractors",[])} if side=="back" else set()
-            # Same normalization and exclusion as the shared generator.
-            has_wrong=bool((alternatives[group]|custom)-valid-{""})
-            qkind=form(item,reason,present,has_wrong)
-            if not qkind: skipped["unsupported"]+=1; continue
-            cost,source=cost_for(qkind,samples); retry_kind=form(item,"repair",present,False); retry_cost=cost_for(retry_kind or qkind,samples)[0]; lead=min(sources,key=lambda i:(sources[i],i)) if sources else card["material_id"]
-            candidates.append({"key":list(key),"id":digest(list(key))[:24],"material":card["material_id"],"card_revision":card["revision"],
-                "reason":reason,"kind":qkind,"cost":cost,"retry_cost":retry_cost,"estimate_source":source,"sources":sorted(sources),"lead":lead,
-                "deadline":sources.get(lead,"9999-12-31"),"last":activity.get(key,""),"independent":key in written})
+        candidates, allowed_cards, present = lesson_candidates(
+            self.library, db, cards, refs, activity, written, errors, due_keys, snoozed, reserved, skipped)
         budget=floor(spec["minutes"]*60*(100-POLICY["reserve_fraction"])/100)
         selected,counts,unfit=build_queue(candidates,budget); skipped["unfit"]=unfit
         chosen_materials=sorted({i["material"] for i in selected}); sources={i:materials[i]["title"] for i in chosen_materials}

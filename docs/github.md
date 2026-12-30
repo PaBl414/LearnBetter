@@ -18,6 +18,10 @@ git push -u origin main
 
 Kod i dokumentacja LernBetter są dostępne na [licencji MIT](../LICENSE). Informacje licencyjne komponentów zewnętrznych znajdują się m.in. w `web`, `voices`, `packaging/ai-tools` i `packaging/media-tools`.
 
+## Numeracja wersji
+
+Wersje mają format `MAJOR.MINOR.PATCH`. W trakcie rozwoju przed 1.0 nowa funkcja podnosi numer MINOR, a poprawka numer PATCH. Tytuł pull requesta zaczyna się od numeru wersji, np. `0.5.0 — Mylone pojęcia`. Tag wydania ma prefiks `v`, np. `v0.5.0`.
+
 ## Budowa pełnej paczki offline
 
 Zwykły start ze źródeł jest opisany w [README](../README.md). Pełna paczka offline dodatkowo korzysta z modeli, głosów, narzędzi multimedialnych i zestawu lokalnych pakietów Pythona. Zależności Pythona można wcześniej pobrać na Windowsie x64:

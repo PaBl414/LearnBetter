@@ -178,15 +178,19 @@ export function AudioClip({ clip, volume = 100, autoplay = false, source = media
     }} />;
 }
 
-export function CardAudio({ card, side, t, settings, defaultLanguage, autoplay }: {
-  card: Card; side: Side; t: Translate; settings: Settings; defaultLanguage?: "pl" | "en" | null; autoplay?: boolean;
+export function CardAudio({ card, side, t, settings, defaultLanguage, autoplay, speakOnMount }: {
+  card: Card; side: Side; t: Translate; settings: Settings; defaultLanguage?: "pl" | "en" | null; autoplay?: boolean; speakOnMount?: boolean;
 }) {
   const recorded = card.options?.media?.[side]?.audio;
   const volume = settings.local.volume ?? settings.global.volume;
   const ref = useRef<HTMLAudioElement>(null);
   const [url, setUrl] = useState("");
   const alive=useRef(true);
-  useEffect(()=>{alive.current=true;return()=>{alive.current=false;};},[]);
+  useEffect(()=>{
+    alive.current=true;
+    const node=ref.current;
+    return()=>{alive.current=false;node?.pause();};
+  },[]);
   const [status, setStatus] = useState("");
   useEffect(() => () => { if (url) URL.revokeObjectURL(url); }, [url]);
   async function speak() {
@@ -208,6 +212,9 @@ export function CardAudio({ card, side, t, settings, defaultLanguage, autoplay }
       }
     } catch { setStatus(t("Brak dostępnego lokalnego głosu.", "No local voice is available.")); }
   }
+  useEffect(() => {
+    if (speakOnMount && !recorded) void speak();
+  }, [speakOnMount, recorded]);
   return recorded ? <AudioClip clip={recorded} volume={volume} autoplay={autoplay} /> : <div className="form-actions">
     <button onClick={() => void speak()}>{t("Odtwórz głos", "Play voice")}</button>
     {status && <span role="status">{status}</span>}<audio ref={ref} controls={Boolean(url)} hidden={!url} />

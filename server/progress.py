@@ -100,7 +100,7 @@ class Direction:
         return "written" if self.streak >= 2 and not self.written else "independent"
 
 
-def assessment(snapshot, mode, record, row):
+def assessment(snapshot, mode, record, row, *, include_empty_exam=False):
     grade = record.get("correction", record.get("automatic"))
     if "slot" in record:
         card, direction, kind = record["slot"]
@@ -111,7 +111,7 @@ def assessment(snapshot, mode, record, row):
     if "index" in record and "questions" in snapshot:
         question = snapshot["questions"][record["index"]]
         settings = snapshot.get("settings", {})
-        if mode == "exam" and grade["rule"] == "empty":
+        if mode == "exam" and grade["rule"] == "empty" and not include_empty_exam:
             return None
         return question, grade, 0, False, "written" in settings.get("weights", {})
     if row["card_id"]:

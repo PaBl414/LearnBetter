@@ -1,5 +1,6 @@
 """Password-encrypted transfer of one owner's learning data."""
 
+from bisect import bisect_right
 from hashlib import sha256
 from io import BytesIO
 import json
@@ -17,6 +18,7 @@ from server.maintenance import key
 
 MAGIC = b"LernBetterLibrary\x01"
 MAX_ARCHIVE = 64 * 1024**2
+CONTRAST_TABLES = frozenset({"contrast_pair", "contrast_note", "contrast_checkpoint"})
 TABLES = (
     "material", "folder", "tag", "folder_material", "material_tag", "media", "material_media",
     "card", "card_media", "source", "source_fragment", "document_import", "card_source", "document_piece",
@@ -25,6 +27,7 @@ TABLES = (
     "flashcard_player", "flashcard_schedule", "flashcard_self", "flashcard_rating", "exam_run", "exam_issue",
     "progress_reset", "progress_activity", "progress_config", "study_goal", "notification", "study_reminder",
     "game_result", "preference", "study_setting", "study_snooze", "card_workshop",
+    "contrast_pair", "contrast_note", "contrast_checkpoint",
 )
 
 
@@ -51,13 +54,29 @@ def export_library(library, password):
         sizes = dict(db.execute("SELECT digest,bytes FROM quota_ref WHERE bytes>0"))
         if sum(sizes.values()) > MAX_ARCHIVE:
             raise ValueError("Biblioteka przekracza rozmiar pojedynczego archiwum.")
+        detached = {row[0] for row in db.execute("""SELECT id FROM session WHERE
+            json_extract(snapshot_json,'$.contrast_checkpoint_id') IS NOT NULL AND position<2""")}
+        attempt_order = [row[0] for row in db.execute("SELECT rowid FROM attempt ORDER BY rowid")]
         for table in TABLES:
             query = f'SELECT * FROM "{table}"'
             if table == "preference":
                 query += " WHERE scope='global'"
             elif table == "media":
                 query += " WHERE digest IN (SELECT digest FROM quota_ref)"
-            tables[table] = [portable_row(table, row) for row in db.execute(query)]
+            elif table == "attempt":
+                query += " ORDER BY rowid"
+            elif table == "contrast_checkpoint":
+                query += " WHERE status<>'cancelled'"
+            rows = [portable_row(table, row) for row in db.execute(query)]
+            if table == "session":
+                rows = [row for row in rows if row["id"] not in detached]
+            elif table == "contrast_checkpoint":
+                rows = [row | {"status": "armed", "session_id": None} if row["status"] == "active" else row for row in rows]
+            elif table == "progress_reset":
+                for row in rows:
+                    for field in ("path_attempt", "history_attempt"):
+                        row[field] = bisect_right(attempt_order, row[field])
+            tables[table] = rows
         manifest = json.dumps({"schema": CURRENT_REVISION, "tables": tables}, ensure_ascii=False,
                               separators=(",", ":")).encode()
         if len(manifest) + sum(sizes.values()) > MAX_ARCHIVE - 65536:
@@ -95,16 +114,21 @@ def read_library(data, password):
                 raise ValueError
             table_set = set(manifest["tables"])
             additions = {"document_import", "studio_item"}
-            if not table_set & additions:
-                manifest["tables"].update(document_import=[], studio_item=[])
-                table_set |= additions
-            previous = manifest.get("schema") == "0016_catalog_search"
-            if previous and table_set == set(TABLES) - {"study_setting", "study_snooze", "card_workshop"}:
-                manifest["tables"].update(study_setting=[], study_snooze=[], card_workshop=[])
-            elif manifest.get("schema") == "0017_study_coaching" and table_set == set(TABLES) - {"card_workshop"}:
-                manifest["tables"]["card_workshop"] = []
-            elif manifest.get("schema") != CURRENT_REVISION or table_set != set(TABLES):
+            schema = manifest.get("schema")
+            missing = {
+                "0016_catalog_search": CONTRAST_TABLES | {"study_setting", "study_snooze", "card_workshop"},
+                "0017_study_coaching": CONTRAST_TABLES | {"card_workshop"},
+                "0018_card_workshop": CONTRAST_TABLES,
+                CURRENT_REVISION: set(),
+            }.get(schema)
+            if missing is None:
                 raise ValueError
+            expected = set(TABLES) - missing
+            if schema != CURRENT_REVISION and not table_set & additions:
+                expected -= additions
+            if table_set != expected:
+                raise ValueError
+            manifest["tables"].update({table: [] for table in set(TABLES) - expected})
             tables = manifest["tables"]
             if any(not isinstance(rows, list) or not all(isinstance(row, dict) for row in rows)
                    for rows in tables.values()):
@@ -112,6 +136,7 @@ def read_library(data, password):
             from server.workshop_models import validate_archive_row
             for row in tables["card_workshop"]:
                 validate_archive_row(row)
+            validate_contrast(tables)
             blobs = {}
             for row in tables["media"]:
                 digest, size = row["digest"], row["byte_count"]
@@ -163,6 +188,34 @@ def populate(library, db, tables, blobs, account, created=None):
                        (tuple(portable_row(table, row)[column] for column in columns) for row in rows))
     if db.execute("PRAGMA foreign_key_check").fetchone():
         raise ValueError("Archiwum zawiera niekompletne odwołania.")
+
+
+def validate_contrast(tables):
+    from server.contrast import instant_utc
+    cards = {row["id"]: row["material_id"] for row in tables["card"]}
+    sessions = {row["id"]: row for row in tables["session"]}
+    for pair in tables["contrast_pair"]:
+        if cards.get(pair["a_id"]) != pair["material_id"] or cards.get(pair["b_id"]) != pair["material_id"]:
+            raise ValueError("Para fiszek należy do innego zestawu.")
+        instant_utc(pair["created_at"])
+        if pair["snoozed_until"]:
+            instant_utc(pair["snoozed_until"])
+        if pair["ignored_through"]:
+            boundary = json.loads(pair["ignored_through"])
+            instant_utc(boundary["at"])
+            if not isinstance(boundary["id"], str):
+                raise ValueError("Nieprawidłowa granica pomyłek.")
+    for cycle in tables["contrast_checkpoint"]:
+        instant_utc(cycle["armed_at"])
+        instant_utc(cycle["eligible_at"])
+        if cycle["status"] == "armed" and cycle["session_id"] is None:
+            continue
+        session = sessions.get(cycle["session_id"])
+        snapshot = json.loads(session["snapshot_json"]) if session else None
+        if (cycle["status"] != "completed" or not isinstance(snapshot, dict) or session["mode"] != "questions" or
+                session["status"] != "closed" or session["position"] != 2 or
+                snapshot.get("contrast_checkpoint_id") != cycle["id"]):
+            raise ValueError("Archiwum zawiera nieprawidłowy cykl sprawdzenia.")
 
 
 class PreviewRollback(Exception):

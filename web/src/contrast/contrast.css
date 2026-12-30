@@ -1,0 +1,37 @@
+.contrast-page, .contrast-panel, .contrast-stack {
+  display: grid;
+  gap: .75rem;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.contrast-panel { align-items: start; }
+.contrast-page h1, .contrast-panel h2, .contrast-panel h3, .contrast-stack p { margin-block: 0; }
+.contrast-list, .contrast-selected { list-style: none; padding: 0; margin: 0; }
+.contrast-list > li { padding: .8rem 0; border-top: 1px solid var(--line); }
+.contrast-selected { display: flex; gap: .5rem; flex-wrap: wrap; }
+.contrast-tabs { display: flex; gap: .65rem 1rem; flex-wrap: wrap; margin-block: .5rem; }
+.contrast-tabs [aria-current] { font-weight: 700; text-decoration-thickness: .16em; }
+.contrast-recommendation { border-block: 1px solid var(--line); padding-block: .9rem; }
+.contrast-recommendation h2 { margin-bottom: .65rem; }
+.contrast-comparison {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  grid-template-rows: repeat(4, auto);
+  gap: .6rem;
+}
+.contrast-card {
+  display: grid;
+  grid-row: span 4;
+  grid-template-rows: subgrid;
+  border: 1px solid var(--line);
+  border-radius: .65rem;
+  padding: clamp(.35rem, 2vw, .9rem);
+  min-width: 0;
+}
+.contrast-card h3 { font-size: .95rem; margin-block: 0 .4rem; }
+.contrast-card button, .contrast-card audio { max-width: 100%; }
+.contrast-card mark { background: transparent; color: inherit; text-decoration: underline; text-decoration-thickness: .13em; }
+.contrast-focus { outline: 2px solid currentColor; }
+.contrast-highlight { display: flex; align-items: center; gap: .5rem; }
+.contrast-note-body { white-space: pre-wrap; overflow-wrap: anywhere; }
+.contrast-note { margin-block: .5rem; }

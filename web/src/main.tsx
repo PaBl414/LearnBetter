@@ -31,6 +31,7 @@ const LearningSetup = lazy(() => import("./learning").then(module => ({ default:
 const FlashcardSession = lazy(() => import("./flashcards").then(module => ({ default: module.FlashcardSession })));
 const FlashcardSetup = lazy(() => import("./flashcards").then(module => ({ default: module.FlashcardSetup })));
 const ProgressPage = lazy(() => import("./progress").then(module => ({ default: module.ProgressPage })));
+const ContrastPage = lazy(() => import("./contrast/ContrastPage"));
 const GameSession = lazy(() => import("./games").then(module => ({ default: module.GameSession })));
 const GamesSetup = lazy(() => import("./games").then(module => ({ default: module.GamesSetup })));
 const DocumentList = lazy(() => import("./documents").then(module => ({ default: module.DocumentList })));
@@ -175,7 +176,8 @@ function App() {
   const canCreate = settings.data?.role === "edit";
   const heading = (children: ReactNode) => <h1 id="page-title" tabIndex={-1}>{children}</h1>;
 
-  const feature: Feature | undefined = optionalPages["/" + location.pathname.split("/")[1]];
+  const feature: Feature | undefined = location.pathname.startsWith("/progress/contrast") ? "contrast_practice" :
+    optionalPages["/" + location.pathname.split("/")[1]];
 
   return <>
     <a className="skip" href="#content">{t("Przejdź do treści", "Skip to content")}</a>
@@ -215,6 +217,7 @@ function App() {
           <Route path="/flashcards/:id" element={<FlashcardSession key={location.pathname} settings={settings.data} t={t} offline={offline} focused={focused} setFocused={setFocus} />} />
           <Route path="/settings" element={<SettingsPage settings={settings.data} t={t} offline={offline} />} />
           <Route path="/progress" element={<ProgressPage settings={settings.data} t={t} offline={offline} />} />
+          <Route path="/progress/contrast" element={<ContrastPage settings={settings.data} t={t} offline={offline} />} />
           <Route path="/games" element={<GamesSetup key={location.search} settings={settings.data} t={t} offline={offline} />} />
           <Route path="/games/:id" element={<GameSession key={location.pathname} settings={settings.data} t={t} offline={offline} />} />
           <Route path="/rooms" element={<RoomsHome settings={settings.data} t={t} offline={offline} />} />

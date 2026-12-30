@@ -3,13 +3,14 @@ import { Status, RefreshIndicator } from "./pageStatus";
 import { useEffect, useRef, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link, useNavigate } from "react-router-dom";
-import { api, canRetryCommand, envelope, refreshInterval, useConnectionHealth, type Settings } from "./api";
+import { api, canRetryCommand, envelope, hasFeature, refreshInterval, useConnectionHealth, type Settings } from "./api";
+import { pairLink, type PairSummary } from "./contrast/types";
 import type { Translate } from "./i18n";
 import { learnPath } from "./goals";
 
 type Agenda = { refresh_after_ms?:number; today: string; timezone: string; due: number; has_cards: boolean;
   goal: (Parameters<typeof learnPath>[0] & { title: string; today_planned: number; today_completed: number; today_minutes: number }) | null;
-  pending: Resume | null; resumable: Resume[] };
+  pending: Resume | null; resumable: Resume[]; contrast_due?: number };
 type Resume = { lesson_kind?:string; id: string; mode: string; at: string; deadline_ms: number | null; scope_title?: string | null };
 const resumePath = (pending: Resume) => (pending.mode === "flashcards" ? "/flashcards/" : pending.mode === "exam" ? "/exam/"
     : pending.mode === "questions" ? "/exercise/" : "/learn/") + pending.id;
@@ -19,7 +20,7 @@ type Mistake = { id: string; material_id: string; front: string; version: number
 type ConfusionPair = { set_id: string; direction: Mistake["direction"]; count: number;
   cards: { id: string; revision: number; label: string }[] };
 type Evidence = { refresh_after_ms?:number; items: Mistake[]; difficult: Mistake[]; confusion_pairs?: ConfusionPair[];
-  total: number; page: number; directions: Mistake["direction"][] };
+  contrast_pairs?: PairSummary[]; total: number; page: number; directions: Mistake["direction"][] };
 type UndoPoint = { id: string; kind: string; created_at: string; with_cards: number };
 
 export function TodayStudy({ t, onCreate, onImport }: { t: Translate; onCreate?: () => void; onImport?: () => void }) {
@@ -53,6 +54,7 @@ export function TodayStudy({ t, onCreate, onImport }: { t: Translate; onCreate?:
           goal ? <Link className="primary" to={learnPath(goal)}>{t("Ucz się według celu", "Study for this goal")}</Link> :
             <Link className="primary" to="/learn?minutes=5">{t("Ucz się 5 minut", "Study for 5 minutes")}</Link>}
           {data?.has_cards&&<Link to="/learn?tab=lesson">{pending?.lesson_kind==="lesson"?t("Ułóż inną","Plan another"):t("Ułóż lekcję","Plan a lesson")}</Link>}
+          {!!data?.contrast_due&&<Link to="/progress/contrast?tab=due">{t("Sprawdź mylone pojęcia","Check confused concepts")} ({data.contrast_due})</Link>}
           <Link to="/library" className="hero-link">{t("Biblioteka", "Library")}<Icon name="arrow"/></Link>
         </div>
       </div>
@@ -98,7 +100,7 @@ export function MistakesPanel({ t, settings, offline, scope = "", difficulties =
   const navigate = useNavigate();
   const attempt = useRef<{ key: string; command: ReturnType<typeof envelope> }>(undefined);
   const starting = useRef(false);
-  async function practice(pair: ConfusionPair) {
+  async function practice(pair: Omit<ConfusionPair, "count">) {
     if (starting.current || offline) return;
     starting.current = true;
     setBusy(true);
@@ -145,6 +147,15 @@ export function MistakesPanel({ t, settings, offline, scope = "", difficulties =
     {!difficulties && <label>{t("Zakres błędów","Mistake status")} <select value={status} onChange={event => setStatus(event.target.value)}>
       <option value="open">{t("Do poprawy","To correct")}</option><option value="fixed">{t("Poprawione","Corrected")}</option><option value="history">{t("Historia","History")}</option>
     </select></label>}
+    {!difficulties && hasFeature(settings.capabilities,"contrast_practice") && <section>
+      <h3><Link to={"/progress/contrast"+(scope?"?set="+scope:"")}>{t("Mylone pojęcia", "Confused concepts")}</Link></h3>
+      {!!query.data?.contrast_pairs?.length && <ul>{query.data.contrast_pairs.map(pair =>
+        <li key={pairLink(pair)}><Link to={pairLink(pair)}>{pair.cards?.map(card => card.label).join(" / ") ?? pair.material}</Link>
+          {!!pair.sessions && <> · {pair.sessions} {t("niezależne sesje z pomyłką", "independent sessions with mix-ups")}</>}
+          {pair.cards && <div className="form-actions"><button disabled={busy || offline} onClick={() =>
+            void practice({ set_id: pair.set_id, direction: pair.direction, cards: pair.cards! })}>{t("Szybkie ćwiczenie wyboru", "Quick multiple-choice practice")}</button></div>}
+        </li>)}</ul>}
+    </section>}
     {!difficulties && !!query.data?.confusion_pairs?.length && <section>
       <h3>{t("Mylone pojęcia", "Confused concepts")}</h3>
       <ul>{query.data.confusion_pairs.map(pair => <li key={pair.direction + pair.cards.map(card => card.id).join("/")}>

@@ -103,7 +103,8 @@ def application(store, listener, library, *, session_name=SESSION, private=False
             return Response(status_code=403, headers={"Cache-Control": "no-store"})
         content_length = request.headers.get("content-length", "")
         limit = 72 * 1024 * 1024 if request.url.path.startswith("/api/v1/editor/") else (
-            (MAX_ARCHIVE * 4 // 3 + 4096) if request.url.path == "/api/v1/account/import" else
+            (MAX_ARCHIVE * 4 // 3 + 4096) if request.method == "POST" and request.url.path in {
+                "/api/v1/account/import", "/api/v1/account/import/preview"} else
             4 * 1024 * 1024 if request.url.path.startswith("/api/v1/exams/") else
             MAX_UPLOAD if request.url.path == "/api/v1/documents/upload" else
             4 * 1024 * 1024 if request.url.path.startswith("/api/v1/documents/") else
@@ -167,6 +168,7 @@ def application(store, listener, library, *, session_name=SESSION, private=False
     @app.get("/exam")
     @app.get("/exam/{material_id}")
     @app.get("/progress")
+    @app.get("/progress/contrast")
     @app.get("/games")
     @app.get("/games/{material_id}")
     @app.get("/documents")
@@ -279,7 +281,10 @@ def application(store, listener, library, *, session_name=SESSION, private=False
     if features["card_workshop"]["available"]:
         add_workshops(app, library, device, store)
     add_exams(app, exams, device)
-    add_progress(app, progress, goals, device)
+    if private:
+        from server.contrast_routes import add_contrast
+        add_contrast(app, library, device)
+    add_progress(app, progress, goals, device, private=private)
     add_games(app, library, device)
     if features["documents"]["available"]:
         add_documents(app, documents, device)

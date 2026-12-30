@@ -309,8 +309,8 @@ def journey(origin, browser, visual_dir=None, smoke=False, workshop=False, area=
     def click(text, scope="main", tags="button, a, summary", *, dialog=False):
         button = f"""Array.from({dom(scope)}?.querySelectorAll({json.dumps(tags)}) ?? [])
             .find(item => item.offsetWidth && !item.matches(":disabled") && item.textContent.trim() === {json.dumps(text)})"""
-        wait("!!(" + button + ")")
-        evaluate(f"setTimeout(() => ({button})?.click(), 0)" if dialog else f"({button}).click()")
+        activate = "setTimeout(() => target.click(), 0)" if dialog else "target.click()"
+        wait(f"(() => {{ const target = ({button}); if (!target) return false; {activate}; return true; }})()")
         if dialog:
             confirm()
 
@@ -398,6 +398,78 @@ def journey(origin, browser, visual_dir=None, smoke=False, workshop=False, area=
         wait("!!document.querySelector('.editor-card:focus-within')")
         visuals.capture("editor-active-row", ".editor-card:focus-within textarea")
     print("PASS registration and saved import", flush=True)
+
+    if area == "W":
+        from datetime import timedelta
+        from server.database import database
+        from server.review_scheduler import utc_now
+
+        page("/material/"+deck+"?answer=back")
+        wait("document.querySelectorAll('.set-rows li').length===40")
+        for index in (1, 2):
+            evaluate(f"document.querySelector('.set-rows li:nth-child({index}) input').click()")
+        click("Porównaj te dwie")
+        click("Sprawdź parę")
+        text_present("Definition 1")
+        text_present("Definition 2")
+        for width, height in ((320, 640), (390, 844), (768, 1024), (1366, 768)) if protocol else ():
+            protocol[0]("Emulation.setDeviceMetricsOverride", width=width, height=height, deviceScaleFactor=1, mobile=False)
+            wait(f"innerWidth==={width} && document.documentElement.scrollWidth<={width} && "
+                 "document.querySelectorAll('.contrast-comparison .contrast-card').length===2")
+        click("Otwórz parę")
+        text_present("Porównanie fiszek")
+        click("Otwórz wskazówkę pamięciową")
+        fill(".contrast-note textarea", "Skojarzenie testowe")
+        click("Zapisz wskazówkę")
+        text_present("Zapisano.")
+        click("Sprawdź później")
+        text_present("Samodzielna próba od")
+        wait("!document.querySelector('main').innerText.includes('Definition 1')")
+        assert evaluate("!document.querySelector('main').innerText.includes('Skojarzenie testowe')")
+        [account] = store.initialized_accounts()
+        library = store.library(account)
+        with database(library.path, write=True) as db:
+            at = utc_now()
+            db.execute("UPDATE contrast_checkpoint SET armed_at=?,eligible_at=?",
+                       ((at-timedelta(days=1)).isoformat(), (at-timedelta(seconds=1)).isoformat()))
+        page("/progress/contrast?tab=due")
+        click("Sprawdź bez podpowiedzi", ".contrast-recommendation")
+        click("Sprawdź bez podpowiedzi", ".contrast-panel")
+        text_present("Pytanie 1/2")
+        evaluate("""(() => {
+            const original = window.fetch;
+            window.fetch = async (...args) => {
+              const response = await original(...args);
+              if (String(args[0]).endsWith('/answer')) {
+                window.fetch = original;
+                window.receipt = await response.clone().json();
+                throw new TypeError('Simulated lost reply');
+              }
+              return response;
+            };
+        })()""")
+        fill(".contrast-panel form input", answer())
+        click("Zatwierdź odpowiedź")
+        text_present("Potwierdzenie nie dotarło.")
+        assert evaluate("JSON.stringify(window.receipt)==='{\"received\":true,\"closed\":false}'")
+        with database(library.path) as db:
+            assert db.execute("SELECT count(*) FROM attempt").fetchone()[0] == 0
+        click("Sprawdź i ponów")
+        text_present("Pytanie 2/2")
+        assert evaluate("""!Array.from(document.querySelectorAll('main, main [aria-label], main [title]')).some(node =>
+          ['Definition 1','Definition 2','Skojarzenie testowe'].some(value =>
+            node.innerText?.includes(value) || node.getAttribute('aria-label')?.includes(value) || node.title?.includes(value)))""")
+        wait("!!document.querySelector('.contrast-panel form input:enabled')")
+        fill(".contrast-panel form input", answer())
+        click("Zatwierdź odpowiedź")
+        text_present("2/2 · Rozróżniam")
+        click("Pokaż wskazówkę")
+        text_present("Skojarzenie testowe")
+        with database(library.path) as db:
+            assert db.execute("SELECT count(*) FROM attempt").fetchone()[0] == 2
+        print('W_METRICS {"manual_pairs":1,"confirmed_pairs":1,"graded_attempts":2}', flush=True)
+        print("PASS contrast: set selection, note, delayed check, lost receipt replay, two graded answers", flush=True)
+        return
 
     if area == "V":
         page("/material/"+deck+"?answer=back")
@@ -746,7 +818,7 @@ if __name__ == "__main__":
     parser.add_argument("engine", choices=("chromium", "firefox"))
     parser.add_argument("--smoke",action="store_true")
     parser.add_argument("--workshop",action="store_true")
-    parser.add_argument("--area", choices=("V",))
+    parser.add_argument("--area", choices=("V","W"))
     parser.add_argument("--executable", type=Path)
     parser.add_argument("--browser-arg", action="append", default=[])
     parser.add_argument("--visual-dir", type=Path, help="Chromium screenshot output from the temporary test account")

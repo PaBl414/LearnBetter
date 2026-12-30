@@ -1,6 +1,7 @@
 """Account-local daily agenda and evidence from graded learning actions."""
 
 from collections import defaultdict, deque
+from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from functools import lru_cache
 import json
@@ -66,6 +67,7 @@ def agenda(db, instant, goals=None):
         LEFT JOIN exam_run e ON e.session_id=s.id
         WHERE s.subject_id='owner' AND s.status IN ('active','paused') AND s.mode IN ('learn','write','dictation','exam','questions')
         AND (e.deadline_ms IS NULL OR e.deadline_ms>?)
+        AND json_extract(s.snapshot_json,'$.contrast_checkpoint_id') IS NULL
         AND coalesce(json_extract(s.snapshot_json,'$.phase'),'')<>'complete' GROUP BY s.id
         ORDER BY at DESC,s.id""", (int(instant.timestamp() * 1000),))]
     player = db.execute("SELECT id,started_at FROM flashcard_player WHERE active=1").fetchone()
@@ -106,39 +108,94 @@ def lesson_estimates(db):
     return samples
 
 
-def sequenced_attempt_evidence(db):
+@dataclass(frozen=True)
+class SavedAttempt:
+    id: str
+    seq: int
+    at: str
+    session_id: str
+    parent_session_id: str
+    root_session_id: str
+    source: str
+    mode: str
+    question: dict
+    grade: dict
+    answer: object
+    helped: bool
+    recorded_help: bool
+    corrected: bool
+    excluded: bool
+    confusion: bool
+    results_available: bool
+
+
+def saved_attempts(db, *, available_only=False):
+    """Read persisted assessment attempts in insertion order, before judging evidence."""
     skipped = {(row[0], row[1]) for row in db.execute("SELECT session_id,question_id FROM exam_issue WHERE excluded=1")}
-    resets = {row["card_id"]: row["history_attempt"] for row in db.execute("SELECT card_id,history_attempt FROM progress_reset")}
 
     @lru_cache(maxsize=32)
     def snapshot(ident):
-        return json.loads(db.execute("SELECT snapshot_json FROM session WHERE id=?", (ident,)).fetchone()[0])
+        row = db.execute("SELECT snapshot_json FROM session WHERE id=? AND subject_id='owner'", (ident,)).fetchone()
+        return json.loads(row[0]) if row else {}
 
-    for row in db.execute("""SELECT a.rowid AS seq,a.*,s.mode FROM attempt a JOIN session s ON s.id=a.session_id
+    @lru_cache(maxsize=256)
+    def root_session(ident):
+        chain = {ident}
+        while True:
+            lesson = snapshot(ident).get("lesson") or {}
+            scope = lesson.get("scope") or {}
+            parent = lesson.get("parent_session_id")
+            if not parent and scope.get("kind") == "remaining":
+                parent = scope.get("session_id")
+            if not isinstance(parent, str) or not parent:
+                return ident
+            if parent in chain:
+                return min(chain)
+            chain.add(parent)
+            ident = parent
+
+    for row in db.execute("""SELECT a.rowid AS seq,a.*,s.mode,s.status FROM attempt a JOIN session s ON s.id=a.session_id
         WHERE s.subject_id='owner' AND s.mode IN ('learn','write','dictation','questions','exam','offline')
-        AND (s.status='closed' OR (s.mode<>'exam' AND NOT coalesce(json_extract(s.snapshot_json,'$.settings.graded'),0)))
-        ORDER BY a.rowid"""):
+        AND (NOT ? OR s.status='closed' OR (s.mode<>'exam' AND NOT coalesce(json_extract(s.snapshot_json,'$.settings.graded'),0)))
+        ORDER BY a.rowid""", (available_only,)):
         record = json.loads(row["payload_json"])
-        saved = snapshot(row["session_id"])
-        entry = assessment(saved, row["mode"], record, row)
+        session_id, mode = row["session_id"], row["mode"]
+        saved = snapshot(session_id)
+        entry = assessment(saved, mode, record, row, include_empty_exam=True)
         if not entry:
             continue
         question, grade, _, helped, _ = entry
-        if grade["pending"] or grade["rule"] in {"empty", "legacy"} or (row["session_id"], question.get("id")) in skipped:
+        lesson = saved.get("lesson") or {}
+        lesson_kind = lesson.get("kind")
+        source = "lesson-check" if lesson_kind == "check" else "lesson" if lesson_kind == "lesson" else mode
+        yield SavedAttempt(
+            id=row["id"], seq=row["seq"], at=row["created_at"], session_id=session_id,
+            parent_session_id=lesson.get("parent_session_id") or session_id,
+            root_session_id=root_session(session_id) if lesson else session_id, source=source, mode=mode,
+            question=question, grade=grade, answer=record.get("answer"), helped=bool(helped),
+            recorded_help=bool(record.get("helped")), corrected="correction" in record,
+            excluded=(session_id, question.get("id")) in skipped, confusion=bool(saved.get("confusion_set")),
+            results_available=row["status"] == "closed" or (mode != "exam" and not (saved.get("settings") or {}).get("graded")),
+        )
+
+
+def sequenced_attempt_evidence(db, *, prepared=None):
+    resets = {row["card_id"]: row["history_attempt"] for row in db.execute("SELECT card_id,history_attempt FROM progress_reset")}
+    for attempt in saved_attempts(db, available_only=True) if prepared is None else prepared:
+        question, grade = attempt.question, attempt.grade
+        if not attempt.results_available or attempt.excluded or grade["pending"] or grade["rule"] in {"empty", "legacy"}:
             continue
-        text = (not saved.get("confusion_set") and not record.get("helped") and
-                question["type"] in {"written", "image", "dictation"} and isinstance(record.get("answer"), str))
-        independent = not (helped or record.get("helped") or question["type"] == "match" or row["mode"] == "offline")
+        kind = question["type"]
+        text = not (attempt.confusion or attempt.recorded_help) and kind in {"written", "image", "dictation"} and isinstance(attempt.answer, str)
+        independent = not (attempt.helped or attempt.recorded_help or kind == "match" or attempt.mode == "offline")
         for index, ((ident, revision, direction), correct) in enumerate(zip(question["refs"], Exercises.contribution(question, grade)), 1):
-            if row["seq"] <= resets.get(ident, 0):
+            if attempt.seq <= resets.get(ident, 0):
                 continue
-            if question["type"] == "match" and str(index) not in (record["answer"] or {}):
+            if kind == "match" and str(index) not in (attempt.answer or {}):
                 continue
-            lesson_kind=saved.get("lesson",{}).get("kind")
-            source="lesson-check" if lesson_kind=="check" else "lesson" if lesson_kind=="lesson" else row["mode"]
-            value = (ident, revision, direction, source, row["created_at"], bool(correct), record.get("answer"), question.get("model", ""))
-            yield row["seq"], (value, saved.get("lesson", {}).get("parent_session_id") or row["session_id"],
-                               text, independent, {"helped": bool(helped), "corrected": "correction" in record})
+            value = (ident, revision, direction, attempt.source, attempt.at, bool(correct), attempt.answer, question.get("model", ""))
+            yield attempt.seq, (value, attempt.parent_session_id, text, independent,
+                                {"helped": attempt.helped, "corrected": attempt.corrected})
 
 
 def attempt_evidence(db):
@@ -242,14 +299,26 @@ def comparable(text):
     return " ".join(normalize("NFC", text).casefold().split())
 
 
-def confusion_pairs(db, instant, set_id=None, *, prepared=None):
-    cards = {row["id"]: row for row in db.execute("""SELECT c.id,c.material_id,c.front,c.back,c.knowledge_revision
+def confusion_cards(db, set_id=None, *, authored=False):
+    authored_columns = ",c.revision,c.front_language,c.back_language,c.options_json,m.default_language AS language" if authored else ""
+    return {row["id"]: dict(row) for row in db.execute(f"""SELECT c.id,c.material_id,c.front,c.back,c.knowledge_revision{authored_columns}
         FROM card c JOIN material m ON m.id=c.material_id WHERE c.available=1 AND m.kind='set'
         AND m.trashed_at IS NULL AND m.archived_at IS NULL AND (? IS NULL OR m.id=?)""", (set_id, set_id))}
-    answers = defaultdict(list)
+
+
+def confusion_answer_index(cards, variants):
+    answers = defaultdict(set)
     for card in cards.values():
         for side in ("front", "back"):
-            answers[card["material_id"], side, comparable(card[side])].append(card["id"])
+            for value in variants(card, side):
+                if value:
+                    answers[card["material_id"], side, value].add(card["id"])
+    return answers
+
+
+def confusion_pairs(db, instant, set_id=None, *, prepared=None):
+    cards = confusion_cards(db, set_id)
+    answers = confusion_answer_index(cards, lambda card, side: (comparable(card[side]),))
     wrong = defaultdict(list)
     mastery = {}
     since = (instant - timedelta(days=30)).isoformat()
@@ -264,9 +333,11 @@ def confusion_pairs(db, instant, set_id=None, *, prepared=None):
             continue
         value = comparable(given)
         targets = answers[card["material_id"], side, value] if value else ()
-        if len(targets) != 1 or targets[0] == ident:
+        if len(targets) != 1:
             continue
-        other = targets[0]
+        other = next(iter(targets))
+        if other == ident:
+            continue
         prompt = "back" if side == "front" else "front"
         if comparable(card[prompt]) == comparable(cards[other][prompt]):
             continue
@@ -286,7 +357,7 @@ def confusion_pairs(db, instant, set_id=None, *, prepared=None):
 
 
 def mistakes(db, instant, set_id=None, *, listing=None, page=1, page_size=25, status="history",
-             full=False, prepared=None, path_since=None, include_archived=False):
+             full=False, prepared=None, path_since=None, include_archived=False, include_pairs=True):
     if prepared is None:
         prepared = list(attempt_evidence(db))
     zone = ProgressReport.timezone(db)
@@ -342,11 +413,12 @@ def mistakes(db, instant, set_id=None, *, listing=None, page=1, page_size=25, st
         total = len(selected)
         page = min(page, max(1, (total + page_size - 1) // page_size))
         return {"items": selected[(page-1)*page_size:page*page_size], "total": total, "page": page,
-                "difficult": [], "confusion_pairs": confusion_pairs(db, instant, set_id, prepared=prepared),
+                "difficult": [], "confusion_pairs": confusion_pairs(db, instant, set_id, prepared=prepared) if include_pairs else [],
                 "directions": sorted({item["direction"] for item in selected if item["current"]}),
                 "refresh_after_ms":refresh_delay(db,instant,zone,snoozes=True)}
     return {"items": items[:200], "difficult": [item for item in items if item["difficult"]][:30],
-            "confusion_pairs": confusion_pairs(db, instant, set_id, prepared=prepared), "refresh_after_ms":refresh_delay(db,instant,zone,snoozes=True)}
+            "confusion_pairs": confusion_pairs(db, instant, set_id, prepared=prepared) if include_pairs else [],
+            "refresh_after_ms":refresh_delay(db,instant,zone,snoozes=True)}
 
 
 def practice_queue(library, actor, command, set_id, listing, status, direction):

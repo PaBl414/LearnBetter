@@ -26,6 +26,20 @@ def library_lifespan(exams, goals, documents, studio, rooms, feed, *, private):
                 logger.exception("Could not check study reminders")
             await asyncio.sleep(30)
 
+    async def contrast_expiration():
+        from server.contrast import expire_checks, retire_suggestions
+        loop = asyncio.get_running_loop()
+        next_retirement = 0
+        while True:
+            try:
+                await asyncio.to_thread(expire_checks, exams.library)
+                if loop.time() >= next_retirement:
+                    await asyncio.to_thread(retire_suggestions, exams.library)
+                    next_retirement = loop.time() + 3600
+            except sqlite3.OperationalError:
+                logger.exception("Could not expire contrast checks")
+            await asyncio.sleep(60)
+
     async def read_documents():
         while True:
             try:
@@ -84,9 +98,13 @@ def library_lifespan(exams, goals, documents, studio, rooms, feed, *, private):
             await asyncio.to_thread(studio.recover)
             with feed.signal.listen(notified):
                 workers = [asyncio.create_task(work(engine, wake)) for engine, wake in zip((documents, studio), wakes)]
+                expiration = asyncio.create_task(contrast_expiration())
                 try:
                     yield
                 finally:
+                    expiration.cancel()
+                    with suppress(asyncio.CancelledError):
+                        await expiration
                     documents.stopping = studio.stopping = True
                     for wake in wakes:
                         wake.set()

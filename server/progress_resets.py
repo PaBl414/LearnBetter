@@ -43,8 +43,10 @@ class Resets:
                                          WHERE card_id IN (SELECT value FROM json_each(?))""", (json.dumps(ids),)).fetchone()[0]
         if not ids:
             raise Conflict("Brak kart w wybranym zakresie.")
-        token = sha256(encode([reset, ids, version, affected]).encode()).hexdigest()
-        return ids, {"kind": kind, "cards": len(ids), "affected": affected, "token": token}
+        from server.contrast import affected_cycles
+        cycles = affected_cycles(db, ids) if kind in {"path", "history"} else []
+        token = sha256(encode([reset, ids, version, affected, [(row["id"], row["revision"]) for row in cycles]]).encode()).hexdigest()
+        return ids, {"kind": kind, "cards": len(ids), "affected": affected, "token": token, "contrast_checks": len(cycles)}
 
     def preview(self, reset):
         with database(self.library.path, snapshot=True) as db:
@@ -190,6 +192,8 @@ class Resets:
                 elif kind == "fsrs":
                     self.reset_fsrs(db, ids)
                 else:
+                    from server.contrast import affected_cycles, cancel_cycles
+                    cancel_cycles(db, affected_cycles(db, ids))
                     self.cutoff(db, ids, kind, reset["filters"])
                 if private:
                     db.execute("UPDATE offline_generation SET id=?", (str(uuid4()),))
@@ -200,7 +204,7 @@ class Resets:
                 db.execute("DELETE FROM progress_undo WHERE rowid NOT IN (SELECT rowid FROM progress_undo ORDER BY rowid DESC LIMIT 10)")
                 db.execute("INSERT INTO backup_record VALUES (?,'progress_reset',?)", record)
                 self.library._event(db, "study")
-                return {"backup": file, "kind": kind, "affected": details["affected"]}
+                return {"backup": file, "kind": kind, "affected": details["affected"], "contrast_checks": details["contrast_checks"]}
 
             result = self.library._command(actor, command, "progress/reset", payload, commit)
             if private:
